@@ -34,13 +34,70 @@ jobs:
       - name: Build exe
         run: pyinstaller --noconfirm Phosphorous.spec
 
-      - name: Self-test the built exe
+      - name: Cut network for the app and Python (firewall)
+        shell: pwsh
+        run: |
+          Set-NetFirewallProfile -All -Enabled True
+          $exe = (Resolve-Path dist\Phosphorous\Phosphorous.exe).Path
+          $py = (Get-Command python).Source
+          foreach ($prog in @($exe, $py)) {
+            New-NetFirewallRule -DisplayName "offline-test $prog" -Direction Outbound -Program $prog -Action Block | Out-Null
+          }
+          # prove the block is real: Python must not be able to reach the internet
+          python -c "import socket; socket.create_connection(('1.1.1.1', 443), 5)"
+          if ($LASTEXITCODE -eq 0) { throw "network is still reachable - offline test would be meaningless" }
+          Write-Host "Network blocked for $exe and $py"
+
+      - name: Detector accuracy OFFLINE
+        run: python tools/evaluate.py
+
+      - name: Self-test the built exe OFFLINE
         shell: pwsh
         run: |
           $imgs = (Get-ChildItem Sample_Images\*.png).FullName
           $p = Start-Process dist\Phosphorous\Phosphorous.exe -ArgumentList (@("--selftest") + $imgs) -Wait -PassThru
           Get-Content "$env:APPDATA\Phosphorous\phosphorous.log"
           if ($p.ExitCode -ne 0) { throw "selftest failed ($($p.ExitCode))" }
+
+      - name: Start-with-Windows test (OFFLINE)
+        shell: pwsh
+        run: |
+          $log = "$env:APPDATA\Phosphorous\phosphorous.log"
+          $exe = (Resolve-Path dist\Phosphorous\Phosphorous.exe).Path
+          $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+
+          # 1) first normal launch registers itself (default on)
+          Remove-ItemProperty $runKey -Name Phosphorous -ErrorAction SilentlyContinue
+          $app = Start-Process $exe -PassThru
+          Start-Sleep 25
+          if ($app.HasExited) { Get-Content $log; throw "app exited early ($($app.ExitCode))" }
+          $cmd = (Get-ItemProperty $runKey).Phosphorous
+          Write-Host "Run entry: $cmd"
+          if ($cmd -ne "`"$exe`"") { Get-Content $log; throw "Run entry wrong/missing" }
+          Stop-Process -Id $app.Id -Force
+          Start-Sleep 2
+
+          # 2) launch exactly what Windows runs at sign-in, from System32 like logon does
+          $before = (Select-String -Path $log -Pattern "ready \(hotkey").Count
+          $target = $cmd.Trim('"')
+          $app = Start-Process $target -WorkingDirectory "C:\Windows\System32" -PassThru
+          Start-Sleep 25
+          $after = (Select-String -Path $log -Pattern "ready \(hotkey").Count
+          Get-Content $log -Tail 15
+          if ($app.HasExited) { throw "sign-in launch exited ($($app.ExitCode))" }
+          if ($after -le $before) { throw "sign-in launch never became ready" }
+
+          # 3) a second launch must not create a duplicate (single instance)
+          $dup = Start-Process $target -PassThru
+          Start-Sleep 8
+          if (-not $dup.HasExited) { throw "second instance kept running" }
+          Stop-Process -Id $app.Id -Force
+          Write-Host "Start-with-Windows OK"
+
+      - name: Restore network
+        if: always()
+        shell: pwsh
+        run: Get-NetFirewallRule -DisplayName "offline-test*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 
       - name: Zip
         shell: pwsh

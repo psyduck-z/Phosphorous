@@ -42,7 +42,8 @@ class Config:
     toast_size: int = 18               # logical px (scaled for DPI)
     toast_opacity: float = 0.35
     toast_ms: int = 1100
-    start_with_windows: bool = False
+    start_with_windows: bool = True
+    version: int = 2  # settings format; bumped when a default must be re-applied
 
     @classmethod
     def path(cls) -> Path:
@@ -59,6 +60,10 @@ class Config:
                 for k, v in raw.items():
                     if k in known:
                         setattr(cfg, k, v)
+                if raw.get("version", 1) < 2:
+                    # v1 wrote start_with_windows=false before the user chose
+                    cfg.start_with_windows = True
+                cfg.version = 2
             except Exception:
                 log.exception("Could not read %s, using defaults", p)
         cfg.save()  # writes any new defaults so they are discoverable

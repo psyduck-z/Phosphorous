@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import os
 import sys
 from ctypes import wintypes
+from pathlib import Path
 
 log = logging.getLogger(__name__)
 IS_WIN = sys.platform == "win32"
@@ -117,21 +119,66 @@ def place_topmost(hwnd: int, x: int, y: int, w: int, h: int) -> None:
                            SWP_NOACTIVATE | SWP_SHOWWINDOW)
 
 
-def set_start_with_windows(enabled: bool) -> None:
+APPROVED_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+
+
+def autostart_command() -> str | None:
+    """Command line Windows should run at sign-in, or None if not installable."""
+    if getattr(sys, "frozen", False):
+        exe = Path(sys.executable).resolve()
+        temp = Path(os.environ.get("TEMP", "") or "/nonexistent").resolve()
+        # Running straight out of a zip (Explorer extracts it to %TEMP%): that
+        # copy disappears, so registering it would break autostart.
+        if temp in exe.parents:
+            return None
+        return f'"{exe}"'
+    pyw = Path(sys.executable).with_name("pythonw.exe")
+    return f'"{pyw if pyw.exists() else sys.executable}" -m phosphorous'
+
+
+def get_start_with_windows() -> str | None:
     if not IS_WIN:
-        return
+        return None
     import winreg
 
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            return winreg.QueryValueEx(k, APP_NAME)[0]
+    except FileNotFoundError:
+        return None
+
+
+def set_start_with_windows(enabled: bool, user_choice: bool = False) -> bool:
+    """Add/remove the HKCU Run entry. Returns True if the requested state holds.
+
+    ``user_choice``: the user ticked it in our menu, so also clear a
+    "disabled" mark Task Manager may have left (otherwise Windows skips it).
+    """
+    if not IS_WIN:
+        return False
+    import winreg
+
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0,
+                        winreg.KEY_SET_VALUE | winreg.KEY_QUERY_VALUE) as k:
         if enabled:
-            if getattr(sys, "frozen", False):
-                cmd = f'"{sys.executable}"'
-            else:
-                pyw = sys.executable.replace("python.exe", "pythonw.exe")
-                cmd = f'"{pyw}" -m phosphorous'
+            cmd = autostart_command()
+            if cmd is None:
+                log.warning("Not registering autostart: running from a temporary folder. "
+                            "Unzip Phosphorous to a permanent folder first.")
+                return False
             winreg.SetValueEx(k, APP_NAME, 0, winreg.REG_SZ, cmd)
+            log.info("Start with Windows: %s", cmd)
         else:
             try:
                 winreg.DeleteValue(k, APP_NAME)
             except FileNotFoundError:
                 pass
+            log.info("Start with Windows: off")
+    if enabled and user_choice:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, APPROVED_KEY, 0,
+                                winreg.KEY_SET_VALUE) as k:
+                winreg.DeleteValue(k, APP_NAME)
+        except FileNotFoundError:
+            pass
+    return True

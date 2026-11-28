@@ -169,11 +169,18 @@ class App:
     def toggle_autostart(self) -> None:
         self.cfg.start_with_windows = not self.cfg.start_with_windows
         try:
-            winutil.set_start_with_windows(self.cfg.start_with_windows)
+            winutil.set_start_with_windows(self.cfg.start_with_windows, user_choice=True)
         except Exception:
             log.exception("Could not change autostart")
         self.cfg.save()
         self._refresh_tray()
+
+    def sync_autostart(self) -> None:
+        """Keep the Run entry pointing at wherever this exe lives now."""
+        try:
+            winutil.set_start_with_windows(self.cfg.start_with_windows)
+        except Exception:
+            log.exception("Could not update autostart")
 
     def _pump(self) -> None:
         try:
@@ -202,6 +209,7 @@ class App:
         self.root.after(80, self._pump)
 
     def run(self) -> None:
+        self.sync_autostart()
         self.watcher.start()
         self.hotkey.start()
         self.tray.run_detached()

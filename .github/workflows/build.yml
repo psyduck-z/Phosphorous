@@ -95,6 +95,10 @@ jobs:
           Stop-Process -Id $app.Id -Force
           Write-Host "Start-with-Windows OK"
 
+      - name: Hotkeys end-to-end on the Windows desktop (OFFLINE)
+        shell: pwsh
+        run: pwsh tools/ci_e2e.ps1 -Exe dist\Phosphorous\Phosphorous.exe
+
       - name: Restore network
         if: always()
         shell: pwsh

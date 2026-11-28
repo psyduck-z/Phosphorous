@@ -67,9 +67,9 @@ class Line:
 class Detection:
     question: int
     total: int | None
-    status: str  # canonical upper-case, e.g. "INCORRECT"
+    status: str  # canonical upper-case, e.g. "INCORRECT"; "" if no tag on screen
     confidence: float
-    tag_box: Box
+    tag_box: Box | None
     question_box: Box | None
 
     def rois(self, width: int, height: int) -> list[Box]:
@@ -160,9 +160,15 @@ def group_lines(items: list[OcrItem]) -> list[Line]:
 # --------------------------------------------------------------------------- #
 
 def parse(items: list[OcrItem], statuses: set[str] | None = None,
-          min_conf: float = 0.5) -> Detection | None:
-    """Turn raw OCR items into a Detection, or None if this is not a hit."""
+          min_conf: float = 0.5, require_tag: bool = True) -> Detection | None:
+    """Turn raw OCR items into a Detection, or None if this is not a hit.
+
+    ``require_tag=False`` (manual Ctrl+F3 capture): only the question number is
+    needed; the CORRECT/INCORRECT tag is reported if visible but optional.
+    """
     statuses = statuses or {"CORRECT", "INCORRECT"}
+    if not require_tag:
+        statuses = set(STATUS_WORDS.values())
     items = [i for i in items if i.conf >= min_conf and i.text.strip()]
     if not items:
         return None
@@ -180,9 +186,12 @@ def parse(items: list[OcrItem], statuses: set[str] | None = None,
         if tag is None or line.conf > tag[0]:
             tag = (line.conf, line, status)
     if tag is None:
-        return None
-    tag_conf, tag_line, status = tag
-    tag_box = tag_line.box
+        if require_tag:
+            return None
+        tag_conf, status, tag_box = 1.0, "", None
+    else:
+        tag_conf, tag_line, status = tag
+        tag_box = tag_line.box
 
     # ---- "Review Sequence N" (secondary evidence) -------------------------
     sequences: list[int] = []
@@ -212,7 +221,7 @@ def parse(items: list[OcrItem], statuses: set[str] | None = None,
                 score += 2.0
             if len(c) > 24:  # long sentence, e.g. "fall by 2 of 3 parts..."
                 score -= 3.0
-            if line.box[1] < tag_box[1]:  # header sits above the tag
+            if tag_box and line.box[1] < tag_box[1]:  # header sits above the tag
                 score += 0.5
             if best is None or score > best[0]:
                 best = (score, q, tot, line)
@@ -267,10 +276,11 @@ class Detector:
                                  (int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys)))))
         return items
 
-    def detect(self, img: np.ndarray, regions: list[Box] | None = None) -> Detection | None:
+    def detect(self, img: np.ndarray, regions: list[Box] | None = None,
+               require_tag: bool = True) -> Detection | None:
         """Detect on the whole image, or only inside ``regions`` (image coords)."""
         if not regions:
-            return parse(self.ocr(img), self.statuses, self.min_conf)
+            return parse(self.ocr(img), self.statuses, self.min_conf, require_tag)
         items: list[OcrItem] = []
         for x0, y0, x1, y1 in regions:
             crop = np.ascontiguousarray(img[y0:y1, x0:x1])
@@ -279,4 +289,4 @@ class Detector:
             for it in self.ocr(crop):
                 b = it.box
                 items.append(OcrItem(it.text, it.conf, (b[0] + x0, b[1] + y0, b[2] + x0, b[3] + y0)))
-        return parse(items, self.statuses, self.min_conf)
+        return parse(items, self.statuses, self.min_conf, require_tag)

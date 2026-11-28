@@ -67,18 +67,19 @@ def main() -> int:
     failures: list[str] = []
     timings: list[float] = []
 
-    def check(name: str, arr: np.ndarray, expect: dict | None, region=None):
+    def check(name: str, arr: np.ndarray, expect: dict | None, region=None, manual=False):
         nonlocal total, ok
         total += 1
         t = time.perf_counter()
-        got = det.detect(arr, region)
+        got = det.detect(arr, region, require_tag=not manual)
         timings.append(time.perf_counter() - t)
         if expect is None:
             good = got is None
             desc = "no capture" if good else f"FALSE HIT Q{got.question} {got.status}"
         else:
-            good = got is not None and got.question == expect["question"] and got.status == expect["status"]
-            desc = "MISS" if got is None else f"Q{got.question} of {got.total} {got.status} ({got.confidence:.2f})"
+            good = (got is not None and got.question == expect["question"]
+                    and (expect["status"] is None or got.status == expect["status"]))
+            desc = "MISS" if got is None else f"Q{got.question} of {got.total} {got.status or '(no tag)'} ({got.confidence:.2f})"
         ok += good
         print(f"  [{'PASS' if good else 'FAIL'}] {name:<34} {desc}  {timings[-1]:.2f}s")
         if not good:
@@ -98,7 +99,8 @@ def main() -> int:
                 rois = got.rois(arr.shape[1], arr.shape[0])
                 check(f"{fname}:desktop_1080p:roi_fastpath", arr, expect, region=rois)
 
-        # negatives -------------------------------------------------------
+        # negatives (watching mode) --------------------------------------
+        erased = None
         if base is not None:
             erased = img.copy()
             x0, y0, x1, y1 = base.tag_box
@@ -106,6 +108,15 @@ def main() -> int:
             check(f"{fname}:NEG_tag_erased", np.asarray(erased), None)
         body = img.crop((0, int(img.height * 0.3), img.width, img.height))
         check(f"{fname}:NEG_body_only", np.asarray(body), None)
+
+        # manual Ctrl+F3 mode: question number without needing the tag ----
+        q_only = {"question": expect["question"], "status": None}
+        check(f"{fname}:MANUAL_original", np.asarray(img), q_only, manual=True)
+        check(f"{fname}:MANUAL_desktop_1080p", np.asarray(canvas(img, 1920, 1080, (180, 90))),
+              q_only, manual=True)
+        if erased is not None:
+            check(f"{fname}:MANUAL_no_tag_on_screen", np.asarray(erased), q_only, manual=True)
+        check(f"{fname}:MANUAL_NEG_body_only", np.asarray(body), None, manual=True)
 
     print("Empty desktop")
     check("NEG_empty_desktop", np.asarray(canvas(Image.new("RGB", (10, 10)), 1920, 1080, (0, 0))), None)

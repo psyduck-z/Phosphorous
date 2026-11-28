@@ -1,0 +1,77 @@
+# End-to-end test on a real Windows desktop: shows sample pages full-size,
+# presses the real global hotkeys, and checks the right files are saved.
+#   pwsh tools/ci_e2e.ps1 -Exe dist\Phosphorous\Phosphorous.exe
+param([Parameter(Mandatory)][string]$Exe)
+$ErrorActionPreference = "Stop"
+$Exe = (Resolve-Path $Exe).Path
+$root = Split-Path $PSScriptRoot -Parent
+$out = Join-Path $env:RUNNER_TEMP "phos-e2e"
+$log = "$env:APPDATA\Phosphorous\phosphorous.log"
+Remove-Item $out -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory $out | Out-Null
+
+# point the app at our folder (other settings keep their defaults)
+@{ save_folder = $out; version = 2 } | ConvertTo-Json | Set-Content "$env:APPDATA\Phosphorous\config.json"
+
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public class Keys { [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra); }
+"@
+function Press-CtrlF([int]$n) {
+  $vk = [byte](0x70 + $n - 1)
+  [Keys]::keybd_event(0x11, 0, 0, [UIntPtr]::Zero); [Keys]::keybd_event($vk, 0, 0, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 60
+  [Keys]::keybd_event($vk, 0, 2, [UIntPtr]::Zero); [Keys]::keybd_event(0x11, 0, 2, [UIntPtr]::Zero)
+}
+
+$viewerScript = Join-Path $env:RUNNER_TEMP "viewer.ps1"
+@'
+param($img)
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$f = New-Object Windows.Forms.Form
+$f.FormBorderStyle = 'None'; $f.StartPosition = 'Manual'; $f.TopMost = $true
+$f.Location = New-Object Drawing.Point(0, 0)
+$i = [Drawing.Image]::FromFile($img); $f.ClientSize = $i.Size
+$p = New-Object Windows.Forms.PictureBox; $p.Image = $i; $p.Dock = 'Fill'; $f.Controls.Add($p)
+[Windows.Forms.Application]::Run($f)
+'@ | Set-Content $viewerScript
+function Show-Page($name) {
+  Start-Process pwsh -ArgumentList @("-NoProfile", "-File", $viewerScript, (Join-Path $root "Sample_Images\$name")) -PassThru
+}
+function Wait-File($name, $seconds) {
+  for ($t = 0; $t -lt $seconds; $t++) {
+    if (Test-Path (Join-Path $out $name)) { return $true }
+    Start-Sleep 1
+  }
+  return $false
+}
+
+$app = Start-Process $Exe -PassThru
+$viewer = $null
+try {
+  Start-Sleep 20  # first launch: OCR model load
+  if ($app.HasExited) { throw "app exited ($($app.ExitCode))" }
+
+  # --- Ctrl+F3: one-shot capture named after the question ---------------------
+  $viewer = Show-Page "Q16.png"; Start-Sleep 3
+  Press-CtrlF 3
+  if (-not (Wait-File "Q16.png" 40)) { throw "Ctrl+F3 did not save Q16.png" }
+  Write-Host "Ctrl+F3 -> Q16.png OK"
+  Stop-Process -Id $viewer.Id -Force; $viewer = $null
+
+  # --- Ctrl+F2: watching mode picks up the next page on its own ----------------
+  Press-CtrlF 2; Start-Sleep 2
+  $viewer = Show-Page "Q20.png"
+  if (-not (Wait-File "Q20.png" 60)) { throw "watching mode did not save Q20.png" }
+  Write-Host "Ctrl+F2 watching -> Q20.png OK"
+  Start-Sleep 5
+  $files = (Get-ChildItem $out -Filter *.png).Name
+  Write-Host "Saved: $($files -join ', ')"
+  if (($files | Where-Object { $_ -like "Q20*" }).Count -ne 1) { throw "Q20 saved more than once" }
+  Write-Host "E2E PASSED"
+}
+finally {
+  if ($viewer) { Stop-Process -Id $viewer.Id -Force -ErrorAction SilentlyContinue }
+  Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+  Get-Content $log -Tail 25
+}

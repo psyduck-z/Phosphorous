@@ -27,6 +27,7 @@ from . import __version__, winutil
 from .config import Config, data_dir
 from .detector import Detector
 from .hotkey import HotkeyListener
+from .manual import ManualCapturer
 from .watcher import Watcher
 
 log = logging.getLogger("phosphorous")
@@ -78,8 +79,14 @@ class App:
 
         self.watcher = Watcher(self.cfg, self.detector, ScreenGrabber,
                                on_saved=lambda e: self.q.put(("saved", e)))
-        self.hotkey = HotkeyListener(self.cfg.hotkey, lambda: self.q.put(("toggle", None)),
-                                     on_error=lambda m: self.q.put(("error", m)))
+        self.manual = ManualCapturer(self.cfg, self.detector, ScreenGrabber,
+                                     on_done=lambda r: self.q.put(("saved", r)),
+                                     on_question_saved=self.watcher.mark_saved)
+        self.hotkey = HotkeyListener(
+            [(self.cfg.hotkey, lambda: self.q.put(("toggle", None))),
+             # cursor position is taken at the moment of the key press
+             (self.cfg.capture_hotkey, lambda: self.q.put(("capture", winutil.cursor_pos())))],
+            on_error=lambda m: self.q.put(("error", m)))
         self.tray = self._build_tray()
 
     # ---- tray -------------------------------------------------------------
@@ -93,6 +100,7 @@ class App:
         menu = Menu(
             Item(lambda i: f"Watching  ({self.cfg.hotkey.upper()})", post("toggle"),
                  checked=lambda i: self.watcher.active, default=True),
+            Item(lambda i: f"Capture now  ({self.cfg.capture_hotkey.upper()})", post("capture")),
             Menu.SEPARATOR,
             Item(lambda i: f"Save to: {self._short_folder()}", None, enabled=False),
             Item("Choose save folder…", post("choose")),
@@ -115,7 +123,8 @@ class App:
 
     def _tooltip(self) -> str:
         state = "watching" if self.watcher.active else "idle"
-        return f"Phosphorous - {state} ({self.cfg.hotkey.upper()})"
+        return (f"Phosphorous - {state} ({self.cfg.hotkey.upper()} watch, "
+                f"{self.cfg.capture_hotkey.upper()} capture)")
 
     def _refresh_tray(self) -> None:
         self.tray.icon = self.logo if self.watcher.active else self.logo_idle
@@ -162,6 +171,15 @@ class App:
             self.toast.show("on")
         self._refresh_tray()
 
+    def capture(self, cursor=None) -> None:
+        if not self.cfg.save_folder or not Path(self.cfg.save_folder).is_dir():
+            if not self.choose_folder():
+                return
+            # let the folder dialog disappear before grabbing the screen
+            self.root.after(400, lambda: self.manual.request(Path(self.cfg.save_folder), cursor))
+            return
+        self.manual.request(Path(self.cfg.save_folder), cursor)
+
     def open_folder(self) -> None:
         if self.cfg.save_folder and Path(self.cfg.save_folder).is_dir():
             _open(self.cfg.save_folder)
@@ -190,6 +208,11 @@ class App:
                     self.toggle()
                 elif kind == "saved":
                     self.toast.show("saved")
+                elif kind == "capture":
+                    if payload is None:  # from the tray menu: let the menu close first
+                        self.root.after(350, self.capture)
+                    else:
+                        self.capture(payload)
                 elif kind == "choose":
                     self.choose_folder()
                 elif kind == "open":
@@ -211,15 +234,18 @@ class App:
     def run(self) -> None:
         self.sync_autostart()
         self.watcher.start()
+        self.manual.start()
         self.hotkey.start()
         self.tray.run_detached()
         self.root.after(80, self._pump)
-        log.info("Phosphorous %s ready (hotkey %s)", __version__, self.cfg.hotkey)
+        log.info("Phosphorous %s ready (hotkey %s, capture %s)", __version__, self.cfg.hotkey,
+                 self.cfg.capture_hotkey)
         self.root.mainloop()
 
     def quit(self) -> None:
         log.info("Quitting")
         self.watcher.stop()
+        self.manual.stop()
         self.hotkey.stop()
         try:
             self.tray.stop()
@@ -265,7 +291,12 @@ def selftest(images: list[str]) -> int:
 
     from .hotkey import parse_hotkey
 
-    print("Hotkey parse OK", parse_hotkey(Config().hotkey))
+    print("Hotkey parse OK", parse_hotkey(Config().hotkey), parse_hotkey(Config().capture_hotkey))
+    for p in images:  # manual mode must read the number without needing the tag
+        d = det.detect(np.asarray(Image.open(p).convert("RGB")), require_tag=False)
+        good = d is not None and f"Q{d.question}" == Path(p).stem
+        ok &= good
+        print(f"{'PASS' if good else 'FAIL'} manual {p}: {d and (d.question, d.status)}")
 
     root = tk.Tk()
     root.withdraw()

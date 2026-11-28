@@ -25,9 +25,11 @@ def data_dir() -> Path:
 @dataclass
 class Config:
     save_folder: str = ""
-    hotkey: str = "ctrl+f2"
+    hotkey: str = "ctrl+f2"            # start/stop watching
+    capture_hotkey: str = "ctrl+f3"    # screenshot right now, tag not required
     # File name without extension. Fields: {question} {total} {status}
     filename_template: str = "Q{question}"
+    manual_filename_template: str = "Q{question}"  # for the capture hotkey
     # When the file already exists: "number" -> "Q16 (2).png", "overwrite", "skip"
     if_exists: str = "number"
     # Which result tags count as a review screen.

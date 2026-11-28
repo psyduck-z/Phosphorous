@@ -47,11 +47,12 @@ def parse_hotkey(spec: str) -> tuple[int, int]:
 
 
 class HotkeyListener(threading.Thread):
-    def __init__(self, spec: str, callback: Callable[[], None],
+    """Registers several global hotkeys; each one gets its own callback."""
+
+    def __init__(self, bindings: list[tuple[str, Callable[[], None]]],
                  on_error: Callable[[str], None] | None = None):
         super().__init__(name="phosphorous-hotkey", daemon=True)
-        self.spec = spec
-        self.callback = callback
+        self.bindings = bindings
         self.on_error = on_error or (lambda m: None)
         self._tid = 0
         self.registered = threading.Event()
@@ -65,26 +66,30 @@ class HotkeyListener(threading.Thread):
         user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
         user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
         self._tid = kernel32.GetCurrentThreadId()
-        try:
-            mods, vk = parse_hotkey(self.spec)
-        except ValueError as e:
-            self.on_error(f"Bad hotkey {self.spec!r}: {e}")
-            return
-        if not user32.RegisterHotKey(None, 1, mods | MOD_NOREPEAT, vk):
-            self.on_error(f"{self.spec} is already used by another program")
-            return
+        callbacks: dict[int, Callable[[], None]] = {}
+        for hk_id, (spec, cb) in enumerate(self.bindings, start=1):
+            try:
+                mods, vk = parse_hotkey(spec)
+            except ValueError as e:
+                self.on_error(f"Bad hotkey {spec!r}: {e}")
+                continue
+            if not user32.RegisterHotKey(None, hk_id, mods | MOD_NOREPEAT, vk):
+                self.on_error(f"{spec} is already used by another program")
+                continue
+            callbacks[hk_id] = cb
+            log.info("Hotkey %s registered", spec)
         self.registered.set()
-        log.info("Hotkey %s registered", self.spec)
         msg = wintypes.MSG()
         try:
             while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-                if msg.message == WM_HOTKEY:
+                if msg.message == WM_HOTKEY and msg.wParam in callbacks:
                     try:
-                        self.callback()
+                        callbacks[msg.wParam]()
                     except Exception:
                         log.exception("Hotkey callback failed")
         finally:
-            user32.UnregisterHotKey(None, 1)
+            for hk_id in callbacks:
+                user32.UnregisterHotKey(None, hk_id)
 
     def stop(self) -> None:
         if self._tid and sys.platform == "win32":

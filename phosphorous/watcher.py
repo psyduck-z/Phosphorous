@@ -96,6 +96,12 @@ class Watcher(threading.Thread):
         self._active.set()
         log.info("Watching started -> %s", folder)
 
+    def mark_saved(self, question: int) -> None:
+        """A manual capture already saved this question: don't save it again."""
+        with self._lock:
+            if self._session is not None:
+                self._session.saved.add(question)
+
     def deactivate(self) -> None:
         self._active.clear()
         log.info("Watching stopped")

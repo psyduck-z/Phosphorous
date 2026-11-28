@@ -188,3 +188,90 @@ def test_new_session_resets(tmp_path):
     assert run(w, g, ["Q3", "Q3"]) == ["Q3.png"]
     w.activate(tmp_path)
     assert run(w, g, ["Q3", "Q3"]) == ["Q3 (2).png"]
+
+
+# ---- manual capture (Ctrl+F3) ----------------------------------------------
+
+def test_manual_parse_without_tag():
+    items = [item("Question 7 of 35", 400, 5), item("Review Sequence 7", 410, 30)]
+    assert parse(items) is None  # watching mode needs the tag
+    d = parse(items, require_tag=False)
+    assert d.question == 7 and d.status == ""
+
+
+def test_manual_parse_keeps_status_when_visible():
+    d = parse([item("Question 7 of 35", 400, 5), item("My Answer : CORRECT", 90, 60)],
+              {"INCORRECT"}, require_tag=False)
+    assert d.question == 7 and d.status == "CORRECT"  # status filter ignored in manual mode
+
+
+def test_manual_ignores_random_numbers():
+    assert parse([item("Add 2 of 3 apples", 100, 100, 120)], require_tag=False) is None
+
+
+class MultiGrabber:
+    def __init__(self, labels):
+        self.labels = labels
+
+    def monitors(self):
+        return [{"left": i * 100, "top": 0, "width": 100, "height": 50, "label": l}
+                for i, l in enumerate(self.labels)]
+
+    def all_monitors(self):
+        return {"left": 0, "top": 0, "width": 100 * len(self.labels), "height": 50, "label": "all"}
+
+    def grab(self, mon):
+        img = np.zeros((50, 100, 3), np.uint8)
+        img[0, 0, 0] = hash(mon["label"]) % 255
+        img.flags.writeable = False
+        return img
+
+
+class LabelDetector:
+    """Recognises frames by the label baked in by MultiGrabber."""
+
+    def __init__(self, grabber, answers):
+        self.map = {hash(l) % 255: a for l, a in answers.items()}
+
+    def detect(self, img, regions=None, require_tag=True):
+        a = self.map.get(int(img[0, 0, 0]))
+        if a is None:
+            return None
+        q, status = a
+        if require_tag and not status:
+            return None
+        return Detection(q, 35, status, 0.9, None, (0, 0, 10, 10))
+
+
+def test_capture_now_finds_question_on_second_monitor(tmp_path):
+    from phosphorous.manual import capture_now
+    g = MultiGrabber(["browser", "exam"])
+    det = LabelDetector(g, {"exam": (12, "")})
+    r = capture_now(Config(), det, g, tmp_path)
+    assert r.path.name == "Q12.png" and r.path.exists()
+
+
+def test_capture_now_never_drops_a_press(tmp_path):
+    from phosphorous.manual import capture_now
+    g = MultiGrabber(["desktop"])
+    det = LabelDetector(g, {})
+    r = capture_now(Config(if_exists="skip"), det, g, tmp_path, now=lambda: 0)
+    assert r.detection is None and r.path.name.startswith("Screenshot ") and r.path.exists()
+    det = LabelDetector(g, {"desktop": (4, "INCORRECT")})
+    a = capture_now(Config(if_exists="skip"), det, g, tmp_path)
+    b = capture_now(Config(if_exists="skip"), det, g, tmp_path)
+    assert (a.path.name, b.path.name) == ("Q4.png", "Q4 (2).png")
+
+
+def test_capture_now_uses_cursor_monitor_when_nothing_found(tmp_path):
+    from phosphorous.manual import capture_now, monitor_at
+    g = MultiGrabber(["left", "right"])
+    assert monitor_at(g.monitors(), (150, 10)) == 1
+    r = capture_now(Config(), LabelDetector(g, {}), g, tmp_path, cursor=(150, 10))
+    assert r.path.exists()
+
+
+def test_manual_capture_stops_watcher_duplicate(tmp_path):
+    w, g, _ = make_watcher(tmp_path)
+    w.mark_saved(16)
+    assert run(w, g, ["Q16", "Q16", "Q17", "Q17"]) == ["Q17.png"]

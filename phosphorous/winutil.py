@@ -53,6 +53,15 @@ def work_area() -> tuple[int, int, int, int] | None:
     return None
 
 
+def cursor_pos() -> tuple[int, int] | None:
+    if not IS_WIN:
+        return None
+    pt = wintypes.POINT()
+    if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+        return pt.x, pt.y
+    return None
+
+
 _mutex = None
 
 

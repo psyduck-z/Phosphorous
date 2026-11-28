@@ -13,14 +13,21 @@ Each save is confirmed by a tiny, silent, semi-transparent blip of the logo in
 the bottom-right corner. It makes no sound, shows no Windows notification,
 doesn't take focus, and is left out of the screenshots themselves.
 
+## Install
+
+1. Download `Phosphorous-windows.zip` from the
+   [latest release](https://github.com/psyduck-z/Phosphorous/releases/latest).
+2. Unzip it somewhere permanent, e.g. `%LOCALAPPDATA%\Programs\Phosphorous`.
+3. Run `Phosphorous.exe`. The app isn't code-signed, so Windows SmartScreen may
+   warn you the first time: click *More info*, then *Run anyway*.
+
 ## Using it
 
-1. Run `Phosphorous.exe`. The tray icon is grey while idle.
-2. Right-click the tray icon, then **Choose save folder…** (if you skip this,
-   you'll be asked on first activation).
-3. Press **Ctrl+F2**. The tray icon lights up and watching starts.
-4. Step through the review questions. Each new question is saved once.
-5. Press **Ctrl+F2** again to stop.
+1. On first run, Settings opens. Choose where screenshots are saved. The tray
+   icon is grey while idle.
+2. Press **Ctrl+F2**. The tray icon lights up and watching starts.
+3. Step through the review questions. Each new question is saved once.
+4. Press **Ctrl+F2** again to stop.
 
 **Ctrl+F3 saves a screenshot right now**, named after the question number
 (`Q16.png`), whether or not the CORRECT/INCORRECT tag is showing. The screen
@@ -29,8 +36,9 @@ the screenshot is still saved as `Screenshot <date time>.png`. A second
 Ctrl+F3 on the same question makes `Q16 (2).png`, and watching mode won't
 re-save a question you've already captured with Ctrl+F3.
 
-Tray menu: toggle watching, capture now, choose/open the save folder, start with
-Windows, open the settings file, quit.
+**Tray:** left-click opens Settings. Right-click for watching, capture now,
+open save folder, Settings, *Update to …* (when an update is available) and
+Quit.
 
 ### How it decides when to take the photo
 
@@ -46,7 +54,12 @@ Windows, open the settings file, quit.
 
 ## Settings
 
-`%APPDATA%\Phosphorous\config.json` (tray → *Settings file…*, then restart):
+The Settings window covers the save folder, both shortcuts (click the box,
+then press the keys), the file name pattern, the saved indicator's size and
+opacity (with a live *Preview*), Start with Windows, and updates.
+
+Everything is stored in `%APPDATA%\Phosphorous\config.json`. Some extra keys
+are only there:
 
 | key | default | meaning |
 |---|---|---|
@@ -70,10 +83,29 @@ transparent, cropped square). To try another logo without rebuilding, drop a
 square PNG at `%APPDATA%\Phosphorous\logo.png` and restart. To bake it into the
 exe, run `python tools/make_icon.py path\to\logo.png`, then rebuild.
 
+## Updates
+
+Phosphorous checks GitHub once a day for a newer release, but only when
+you're online. It's silent: if there is one, **Update to x.y.z…** appears in the
+tray menu and in Settings → Updates (*Check now* checks immediately).
+Installing does the following:
+
+1. downloads the release zip
+2. verifies its SHA-256 against the checksum GitHub publishes
+3. closes Phosphorous and swaps in the new files (rolling back if anything
+   fails)
+4. starts the new version
+
+Your settings live in `%APPDATA%` and are kept. To turn auto-checking off,
+untick it in Settings.
+
+**Publishing an update:** bump `__version__` in `phosphorous/__init__.py` and
+push to `main`. CI tests and builds it, then publishes release `vX.Y.Z`.
+
 ## Offline & startup
 
-* **Fully offline.** The OCR models ship inside the app and nothing is ever
-  downloaded or sent. CI firewall-blocks the exe, confirms the block is real,
+* **Fully offline.** The OCR models ship inside the app, and screenshots never
+  leave your PC. The only network use is the optional daily update check. CI firewall-blocks the exe, confirms the block is real,
   then runs the accuracy gate, the self-test and a full launch with no network.
 * **Starts with Windows** (on by default). It adds a per-user startup entry
   (no admin needed) and re-points it on every launch, so moving the folder is
@@ -88,12 +120,21 @@ exe, run `python tools/make_icon.py path\to\logo.png`, then rebuild.
 
 Recognition uses PP-OCRv4 (text detection and recognition) running on ONNX
 Runtime on the CPU. Those are pretrained OCR networks. On top of them sits a
-rule layer, `phosphorous/detector.py`, tuned on `Sample_Images/` to find the
-tag and the question number. It tolerates OCR quirks such as `MyAnsWer:`,
+rule layer, `phosphorous/detector.py`, tuned on real review screenshots to find
+the tag and the question number. It tolerates OCR quirks such as `MyAnsWer:`,
 partly covered text, and numbers split across boxes.
 
-`tools/evaluate.py` is the accuracy gate. It checks every labelled sample as-is
-and in realistic variants:
+`tools/evaluate.py` is the accuracy gate. It uses two sets of pages:
+
+* **`tests/fixtures/pages/`:** synthetic review pages in the same layout,
+  with made-up questions and no personal data. These are public and used by CI,
+  and one page has no result tag. Regenerate them with
+  `python tools/make_synthetic.py`.
+* **`Sample_Images/`:** your real screenshots. This folder is git-ignored and
+  never pushed. When it exists locally, `evaluate.py` includes it
+  automatically.
+
+It checks every page as-is and in realistic variants:
 
 * embedded in a 1080p desktop
 * 4K at 200% scaling
@@ -102,25 +143,33 @@ and in realistic variants:
 * through the fast region-only path
 
 It also runs negatives that must **not** trigger a capture: the tag erased,
-the page body only, and an empty desktop.
+the page body only, and an empty desktop. Ctrl+F3 mode is checked separately,
+since it has to read the number with or without the tag.
 
 ```
-python tools/evaluate.py      ->  Accuracy: 79/79 = 100.0%
+python tools/evaluate.py      ->  Accuracy: 180/180 = 100.0%   (real + synthetic)
 ```
 
-**If it ever misses a screen:** save that screenshot into `Sample_Images/`, add
-it to `Sample_Images/labels.json`, run `python tools/evaluate.py`, and adjust the
-rules until it's back at 100%. The build refuses to ship below 100%.
+**If it ever misses a screen:** save that screenshot into `Sample_Images/` (it
+stays local), add it to `Sample_Images/labels.json` (`"status": null` for a
+page without the tag), run `python tools/evaluate.py`, and adjust the rules
+until it's back at 100%. The build refuses to ship below 100%.
 
 ## Building
 
 GitHub Actions (`.github/workflows/build.yml`) does the following on every push
 to `main`:
 
-1. runs the tests and the accuracy gate on Windows
+1. runs the unit tests and the accuracy gate on Windows
 2. builds the exe with PyInstaller
-3. self-tests the built exe (OCR on the samples, screen grab, popup, tray)
-4. uploads `Phosphorous-windows.zip` as a build artifact
+3. firewall-blocks the exe and Python, and proves the block works
+4. offline, it runs:
+   * the accuracy gate
+   * the exe self-test
+   * a sign-in style launch
+   * real Ctrl+F3 / Ctrl+F2 key presses on synthetic pages
+   * a self-update file swap
+5. publishes release `vX.Y.Z` when the version is new
 
 Locally on Windows (Python 3.12):
 

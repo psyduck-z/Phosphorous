@@ -1,11 +1,12 @@
 """Accuracy harness for the Phosphorous detector.
 
-Runs the local OCR detector over every labelled image in Sample_Images plus a
+Runs the local OCR detector over every labelled image in Sample_Images (your
+real screenshots, kept local) and tests/fixtures/pages (synthetic, public) plus a
 set of realistic variants (desktop-sized canvas, 4K/200% DPI, rescaled,
 JPEG-compressed, region-only fast path) and negatives that must NOT trigger a
 capture (tag erased, empty desktop, page body without header/tag).
 
-    python tools/evaluate.py                 # uses ./Sample_Images
+    python tools/evaluate.py                 # Sample_Images (if present) + synthetic pages
     python tools/evaluate.py path/to/images  # any folder with labels.json
 
 Add new screenshots + entries to labels.json whenever the app misses a screen;
@@ -58,8 +59,11 @@ def variants(img: Image.Image):
 
 
 def main() -> int:
-    folder = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "Sample_Images"
-    labels = json.loads((folder / "labels.json").read_text())
+    if len(sys.argv) > 1:
+        folders = [Path(a) for a in sys.argv[1:]]
+    else:  # real screenshots (local only, git-ignored) + synthetic pages (public)
+        folders = [f for f in (ROOT / "Sample_Images", ROOT / "tests" / "fixtures" / "pages")
+                   if (f / "labels.json").exists()]
     det = Detector()
     det.warm_up()
 
@@ -86,22 +90,27 @@ def main() -> int:
             failures.append(name)
         return got
 
-    for fname, expect in labels.items():
-        img = Image.open(folder / fname).convert("RGB")
-        print(f"{fname}  (expect Q{expect['question']} {expect['status']})")
+    cases = [(f, f.name + "/" + n, e) for f in folders
+             for n, e in json.loads((f / "labels.json").read_text()).items()]
+    for folder, fname, expect in cases:
+        img = Image.open(folder / fname.split("/", 1)[1]).convert("RGB")
+        print(f"{fname}  (expect Q{expect['question']} {expect['status'] or 'no tag'})")
+        # status null = page without the result tag (test still running):
+        # watching mode must ignore it, Ctrl+F3 must still read the number.
+        watch_expect = expect if expect["status"] else None
         base = None
         for vname, v in variants(img):
             arr = np.asarray(v)
-            got = check(f"{fname}:{vname}", arr, expect)
+            got = check(f"{fname}:{vname}", arr, watch_expect)
             if vname == "original":
                 base = got
             if vname == "desktop_1080p" and got is not None:
                 rois = got.rois(arr.shape[1], arr.shape[0])
-                check(f"{fname}:desktop_1080p:roi_fastpath", arr, expect, region=rois)
+                check(f"{fname}:desktop_1080p:roi_fastpath", arr, watch_expect, region=rois)
 
         # negatives (watching mode) --------------------------------------
         erased = None
-        if base is not None:
+        if base is not None and base.tag_box:
             erased = img.copy()
             x0, y0, x1, y1 = base.tag_box
             ImageDraw.Draw(erased).rectangle([x0 - 4, y0 - 4, x1 + 4, y1 + 4], fill=(255, 255, 255))
@@ -114,7 +123,7 @@ def main() -> int:
         check(f"{fname}:MANUAL_original", np.asarray(img), q_only, manual=True)
         check(f"{fname}:MANUAL_desktop_1080p", np.asarray(canvas(img, 1920, 1080, (180, 90))),
               q_only, manual=True)
-        if erased is not None:
+        if erased is not None and expect["status"]:
             check(f"{fname}:MANUAL_no_tag_on_screen", np.asarray(erased), q_only, manual=True)
         check(f"{fname}:MANUAL_NEG_body_only", np.asarray(body), None, manual=True)
 

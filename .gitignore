@@ -407,3 +407,6 @@ dist/
 *.egg-info/
 .pytest_cache/
 eval_out/
+
+# Real CBT screenshots stay local (personal data); tests use tests/fixtures/pages
+Sample_Images/

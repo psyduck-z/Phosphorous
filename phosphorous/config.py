@@ -45,6 +45,9 @@ class Config:
     toast_opacity: float = 0.35
     toast_ms: int = 1100
     start_with_windows: bool = True
+    check_for_updates: bool = True
+    update_repo: str = "psyduck-z/Phosphorous"
+    last_update_check: float = 0.0
     version: int = 2  # settings format; bumped when a default must be re-applied
 
     @classmethod

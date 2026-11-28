@@ -16,6 +16,7 @@ import os
 import queue
 import subprocess
 import sys
+import time
 import tkinter as tk
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -23,7 +24,7 @@ from tkinter import filedialog
 
 from PIL import Image, ImageOps
 
-from . import __version__, winutil
+from . import __version__, updater, winutil
 from .config import Config, data_dir
 from .detector import Detector
 from .hotkey import HotkeyListener
@@ -70,8 +71,10 @@ class App:
 
         from .toast import Toast
 
+        self._Toast = Toast
         self.toast = Toast(self.root, self.logo, self.cfg.toast_size, self.cfg.toast_opacity,
                            self.cfg.toast_ms)
+        self._preview = None
         self.detector = Detector(self.cfg.ocr_max_side, set(self.cfg.statuses),
                                  self.cfg.min_confidence)
 
@@ -82,12 +85,20 @@ class App:
         self.manual = ManualCapturer(self.cfg, self.detector, ScreenGrabber,
                                      on_done=lambda r: self.q.put(("saved", r)),
                                      on_question_saved=self.watcher.mark_saved)
-        self.hotkey = HotkeyListener(
+        self.hotkey = self._make_hotkeys()
+        self.settings_win = None
+        self.update_info: updater.UpdateInfo | None = None
+        self.update_state = "idle"  # idle|checking|current|offline|downloading|failed
+        self.update_progress = 0.0
+        self.problem = ""
+        self.tray = self._build_tray()
+
+    def _make_hotkeys(self) -> HotkeyListener:
+        return HotkeyListener(
             [(self.cfg.hotkey, lambda: self.q.put(("toggle", None))),
              # cursor position is taken at the moment of the key press
              (self.cfg.capture_hotkey, lambda: self.q.put(("capture", winutil.cursor_pos())))],
             on_error=lambda m: self.q.put(("error", m)))
-        self.tray = self._build_tray()
 
     # ---- tray -------------------------------------------------------------
     def _build_tray(self):
@@ -98,33 +109,28 @@ class App:
             return lambda icon, item: self.q.put((kind, None))
 
         menu = Menu(
-            Item(lambda i: f"Watching  ({self.cfg.hotkey.upper()})", post("toggle"),
-                 checked=lambda i: self.watcher.active, default=True),
-            Item(lambda i: f"Capture now  ({self.cfg.capture_hotkey.upper()})", post("capture")),
+            Item(lambda i: f"Phosphorous {__version__}  ·  "
+                           f"{'Watching' if self.watcher.active else 'Idle'}", None, enabled=False),
             Menu.SEPARATOR,
-            Item(lambda i: f"Save to: {self._short_folder()}", None, enabled=False),
-            Item("Choose save folder…", post("choose")),
-            Item("Open save folder", post("open"),
-                 enabled=lambda i: bool(self.cfg.save_folder)),
+            Item(lambda i: f"Watching\t{_keys(self.cfg.hotkey)}", post("toggle"),
+                 checked=lambda i: self.watcher.active),
+            Item(lambda i: f"Capture now\t{_keys(self.cfg.capture_hotkey)}", post("capture")),
             Menu.SEPARATOR,
-            Item("Start with Windows", post("autostart"),
-                 checked=lambda i: self.cfg.start_with_windows),
-            Item("Settings file…", post("settings")),
+            Item("Open save folder", post("open"), enabled=lambda i: bool(self.cfg.save_folder)),
+            Item("Settings…", post("settings"), default=True),
+            Item(lambda i: f"Update to {self.update_info.version}…" if self.update_info else "",
+                 post("install"), visible=lambda i: self.update_info is not None),
             Menu.SEPARATOR,
-            Item("Quit Phosphorous", post("quit")),
+            Item("Quit", post("quit")),
         )
         return pystray.Icon("Phosphorous", self.logo_idle, self._tooltip(), menu)
 
-    def _short_folder(self) -> str:
-        f = self.cfg.save_folder
-        if not f:
-            return "(not chosen)"
-        return f if len(f) <= 40 else "…" + f[-39:]
-
     def _tooltip(self) -> str:
+        if self.problem:
+            return f"Phosphorous - {self.problem}"[:127]
         state = "watching" if self.watcher.active else "idle"
-        return (f"Phosphorous - {state} ({self.cfg.hotkey.upper()} watch, "
-                f"{self.cfg.capture_hotkey.upper()} capture)")
+        upd = f" · update {self.update_info.version} available" if self.update_info else ""
+        return f"Phosphorous {state} · {_keys(self.cfg.hotkey)} watch · {_keys(self.cfg.capture_hotkey)} capture{upd}"[:127]
 
     def _refresh_tray(self) -> None:
         self.tray.icon = self.logo if self.watcher.active else self.logo_idle
@@ -133,15 +139,41 @@ class App:
             self.tray.update_menu()
         except Exception:
             pass
+        if self.settings_win and self.settings_win.exists():
+            self.settings_win.refresh_update()
 
-    # ---- actions (main thread) ---------------------------------------------
-    def choose_folder(self) -> bool:
+    # ---- dialogs -------------------------------------------------------------
+    def _host(self) -> tk.Toplevel:
+        """Invisible topmost parent so dialogs come to the front."""
         host = tk.Toplevel(self.root)
         host.overrideredirect(True)
         host.geometry("1x1+0+0")
         host.attributes("-topmost", True)
         host.lift()
         host.focus_force()
+        return host
+
+    def ask(self, title: str, text: str) -> bool:
+        from tkinter import messagebox
+
+        host = self._host()
+        try:
+            return messagebox.askyesno(title, text, parent=host)
+        finally:
+            host.destroy()
+
+    def tell(self, title: str, text: str) -> None:
+        from tkinter import messagebox
+
+        host = self._host()
+        try:
+            messagebox.showinfo(title, text, parent=host)
+        finally:
+            host.destroy()
+
+    # ---- actions (main thread) ---------------------------------------------
+    def choose_folder(self) -> bool:
+        host = self._host()
         try:
             folder = filedialog.askdirectory(parent=host, title="Phosphorous - save screenshots to",
                                              initialdir=self.cfg.save_folder or str(Path.home()),
@@ -150,14 +182,18 @@ class App:
             host.destroy()
         if not folder:
             return False
+        self._set_folder(folder)
+        return True
+
+    def _set_folder(self, folder: str) -> None:
         Path(folder).mkdir(parents=True, exist_ok=True)
+        changed = str(Path(folder)) != self.cfg.save_folder
         self.cfg.save_folder = str(Path(folder))
         self.cfg.save()
         log.info("Save folder set to %s", self.cfg.save_folder)
-        if self.watcher.active:  # new folder = new session
+        if changed and self.watcher.active:  # new folder = new session
             self.watcher.activate(Path(self.cfg.save_folder))
         self._refresh_tray()
-        return True
 
     def toggle(self) -> None:
         if self.watcher.active:
@@ -180,26 +216,133 @@ class App:
             return
         self.manual.request(Path(self.cfg.save_folder), cursor)
 
+    def open_path(self, path: str) -> None:
+        _open(path)
+
     def open_folder(self) -> None:
         if self.cfg.save_folder and Path(self.cfg.save_folder).is_dir():
             _open(self.cfg.save_folder)
 
-    def toggle_autostart(self) -> None:
-        self.cfg.start_with_windows = not self.cfg.start_with_windows
-        try:
-            winutil.set_start_with_windows(self.cfg.start_with_windows, user_choice=True)
-        except Exception:
-            log.exception("Could not change autostart")
-        self.cfg.save()
-        self._refresh_tray()
-
-    def sync_autostart(self) -> None:
+    def sync_autostart(self, user_choice: bool = False) -> None:
         """Keep the Run entry pointing at wherever this exe lives now."""
         try:
-            winutil.set_start_with_windows(self.cfg.start_with_windows)
+            winutil.set_start_with_windows(self.cfg.start_with_windows, user_choice=user_choice)
         except Exception:
             log.exception("Could not update autostart")
 
+    # ---- settings window ------------------------------------------------------
+    def open_settings(self) -> None:
+        if self.settings_win and self.settings_win.exists():
+            self.settings_win.focus()
+            return
+        from .settings_ui import SettingsWindow
+
+        self.settings_win = SettingsWindow(self, self.root, self.logo, self.apply_settings)
+
+    def preview_toast(self, size: int, opacity: float) -> None:
+        if self._preview is not None:
+            try:
+                self._preview.win.destroy()
+            except tk.TclError:
+                pass
+        self._preview = self._Toast(self.root, self.logo, size, opacity, self.cfg.toast_ms)
+        self._preview.show("saved")
+
+    def apply_settings(self, changes: dict) -> None:
+        old = {k: getattr(self.cfg, k) for k in changes}
+        folder = changes.pop("save_folder")
+        for k, v in changes.items():
+            setattr(self.cfg, k, v)
+        self.cfg.save()
+        if folder and folder != old["save_folder"]:
+            self._set_folder(folder)
+        if (self.cfg.hotkey, self.cfg.capture_hotkey) != (old["hotkey"], old["capture_hotkey"]):
+            self.problem = ""
+            self.hotkey.stop()
+            self.hotkey.join(timeout=2)
+            self.hotkey = self._make_hotkeys()
+            self.hotkey.start()
+        if (self.cfg.toast_size, self.cfg.toast_opacity) != (old["toast_size"], old["toast_opacity"]):
+            self.toast.win.destroy()
+            self.toast = self._Toast(self.root, self.logo, self.cfg.toast_size,
+                                     self.cfg.toast_opacity, self.cfg.toast_ms)
+        if self.cfg.start_with_windows != old["start_with_windows"]:
+            self.sync_autostart(user_choice=True)
+        log.info("Settings saved")
+        self._refresh_tray()
+
+    # ---- updates --------------------------------------------------------------
+    def _auto_update_loop(self) -> None:
+        import threading
+
+        def loop():
+            time.sleep(45)  # let sign-in settle; never slow down startup
+            while not self._stopping:
+                if self.cfg.check_for_updates and updater.due(self.cfg.last_update_check):
+                    self._check(manual=False)
+                time.sleep(3600)
+
+        threading.Thread(target=loop, name="phosphorous-updates", daemon=True).start()
+
+    def _check(self, manual: bool) -> None:
+        """Runs on a worker thread."""
+        self.q.put(("update_state", "checking"))
+        try:
+            info = updater.check(self.cfg.update_repo)
+        except ConnectionError:
+            self.q.put(("update_result", ("offline", None, manual)))
+            return
+        self.cfg.last_update_check = time.time()
+        self.cfg.save()
+        self.q.put(("update_result", ("current" if info is None else "available", info, manual)))
+
+    def check_updates_now(self) -> None:
+        import threading
+
+        threading.Thread(target=self._check, args=(True,), daemon=True).start()
+
+    def install_update(self) -> None:
+        info = self.update_info
+        if info is None or self.update_state == "downloading":
+            return
+        if not updater.can_self_update():
+            self.tell("Phosphorous", "This copy runs from source. Update it with:  git pull")
+            return
+        notes = f"\n\n{info.notes[:600]}" if info.notes else ""
+        if not self.ask("Update Phosphorous",
+                        f"Install version {info.version}? (you have {__version__})\n\n"
+                        f"Phosphorous will close for a few seconds and reopen by itself.{notes}"):
+            return
+        import tempfile
+        import threading
+
+        def work():
+            try:
+                z = updater.download(info, Path(tempfile.gettempdir()) / "Phosphorous-update",
+                                     progress=lambda f: self.q.put(("update_progress", f)))
+                self.q.put(("update_ready", z))
+            except Exception as e:
+                log.exception("Update download failed")
+                self.q.put(("update_failed", str(e)))
+
+        self.update_state = "downloading"
+        self.update_progress = 0.0
+        self._refresh_tray()
+        threading.Thread(target=work, name="phosphorous-download", daemon=True).start()
+
+    def _finish_update(self, zip_path: Path) -> None:
+        try:
+            updater.apply(zip_path, updater.app_dir(), os.getpid(),
+                          data_dir() / "phosphorous.log")
+        except Exception as e:
+            log.exception("Update failed")
+            self.update_state = "failed"
+            self.tell("Phosphorous", f"The update couldn't be installed:\n{e}")
+            self._refresh_tray()
+            return
+        self.quit()
+
+    # ---- event pump -------------------------------------------------------------
     def _pump(self) -> None:
         try:
             while True:
@@ -213,17 +356,36 @@ class App:
                         self.root.after(350, self.capture)
                     else:
                         self.capture(payload)
-                elif kind == "choose":
-                    self.choose_folder()
                 elif kind == "open":
                     self.open_folder()
-                elif kind == "autostart":
-                    self.toggle_autostart()
                 elif kind == "settings":
-                    _open(str(Config.path()))
+                    self.open_settings()
+                elif kind == "install":
+                    self.install_update()
+                elif kind == "update_state":
+                    self.update_state = payload
+                    self._refresh_tray()
+                elif kind == "update_result":
+                    state, info, manual = payload
+                    self.update_state = state if state != "available" else "idle"
+                    if info is not None:
+                        self.update_info = info
+                        log.info("Update %s available", info.version)
+                    self._refresh_tray()
+                elif kind == "update_progress":
+                    self.update_progress = payload
+                    if self.settings_win and self.settings_win.exists():
+                        self.settings_win.refresh_update()
+                elif kind == "update_ready":
+                    self._finish_update(payload)
+                elif kind == "update_failed":
+                    self.update_state = "failed"
+                    self._refresh_tray()
+                    self.tell("Phosphorous", f"The update couldn't be downloaded:\n{payload}")
                 elif kind == "error":
                     log.error(payload)
-                    self.tray.title = f"Phosphorous - {payload}"
+                    self.problem = payload
+                    self._refresh_tray()
                 elif kind == "quit":
                     self.quit()
                     return
@@ -231,19 +393,25 @@ class App:
             pass
         self.root.after(80, self._pump)
 
-    def run(self) -> None:
+    def run(self, show_settings: bool = False) -> None:
+        self._stopping = False
+        updater.cleanup_old_files()
         self.sync_autostart()
         self.watcher.start()
         self.manual.start()
         self.hotkey.start()
         self.tray.run_detached()
+        self._auto_update_loop()
         self.root.after(80, self._pump)
+        if show_settings or not self.cfg.save_folder:
+            self.root.after(300, self.open_settings)  # first run: show where things are
         log.info("Phosphorous %s ready (hotkey %s, capture %s)", __version__, self.cfg.hotkey,
                  self.cfg.capture_hotkey)
         self.root.mainloop()
 
     def quit(self) -> None:
         log.info("Quitting")
+        self._stopping = True
         self.watcher.stop()
         self.manual.stop()
         self.hotkey.stop()
@@ -252,6 +420,10 @@ class App:
         except Exception:
             pass
         self.root.quit()
+
+
+def _keys(spec: str) -> str:
+    return "+".join(p.capitalize() if len(p) > 2 else p.upper() for p in spec.split("+"))
 
 
 def _open(path: str) -> None:
@@ -277,12 +449,18 @@ def selftest(images: list[str]) -> int:
     det = Detector()
     det.warm_up()
     print("OCR model loaded")
+    import json
+
     for p in images:
         name = Path(p).stem  # e.g. Q16
+        labels = Path(p).with_name("labels.json")
+        tagged = True
+        if labels.exists():
+            tagged = bool(json.loads(labels.read_text()).get(Path(p).name, {}).get("status", True))
         d = det.detect(np.asarray(Image.open(p).convert("RGB")))
-        good = d is not None and f"Q{d.question}" == name
+        good = (d is not None and f"Q{d.question}" == name) if tagged else d is None
         ok &= good
-        print(f"{'PASS' if good else 'FAIL'} {p}: {d and (d.question, d.status)}")
+        print(f"{'PASS' if good else 'FAIL'} watch {p}: {d and (d.question, d.status)}")
 
     g = ScreenGrabber()
     frame = g.grab(g.monitors()[0])
@@ -320,6 +498,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="Phosphorous")
     ap.add_argument("--selftest", nargs="*", metavar="IMAGE",
                     help="check OCR/screen/popup/tray and exit")
+    ap.add_argument("--settings", action="store_true", help="open the Settings window on start")
     ap.add_argument("--version", action="version", version=__version__)
     args = ap.parse_args(argv)
 
@@ -335,7 +514,7 @@ def main(argv: list[str] | None = None) -> int:
     if not winutil.single_instance():
         log.info("Already running")
         return 0
-    App().run()
+    App().run(show_settings=args.settings)
     return 0
 
 

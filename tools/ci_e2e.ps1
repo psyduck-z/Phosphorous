@@ -36,7 +36,7 @@ $p = New-Object Windows.Forms.PictureBox; $p.Image = $i; $p.Dock = 'Fill'; $f.Co
 [Windows.Forms.Application]::Run($f)
 '@ | Set-Content $viewerScript
 function Show-Page($name) {
-  Start-Process pwsh -ArgumentList @("-NoProfile", "-File", $viewerScript, (Join-Path $root "Sample_Images\$name")) -PassThru
+  Start-Process pwsh -ArgumentList @("-NoProfile", "-File", $viewerScript, (Join-Path $root "tests\fixtures\pages\$name")) -PassThru
 }
 function Wait-File($name, $seconds) {
   for ($t = 0; $t -lt $seconds; $t++) {
@@ -53,21 +53,29 @@ try {
   if ($app.HasExited) { throw "app exited ($($app.ExitCode))" }
 
   # --- Ctrl+F3: one-shot capture named after the question ---------------------
-  $viewer = Show-Page "Q16.png"; Start-Sleep 3
+  $viewer = Show-Page "Q12.png"; Start-Sleep 3
   Press-CtrlF 3
-  if (-not (Wait-File "Q16.png" 40)) { throw "Ctrl+F3 did not save Q16.png" }
-  Write-Host "Ctrl+F3 -> Q16.png OK"
+  if (-not (Wait-File "Q12.png" 40)) { throw "Ctrl+F3 did not save Q12.png" }
+  Write-Host "Ctrl+F3 -> Q12.png OK"
   Stop-Process -Id $viewer.Id -Force; $viewer = $null
 
-  # --- Ctrl+F2: watching mode picks up the next page on its own ----------------
-  Press-CtrlF 2; Start-Sleep 2
-  $viewer = Show-Page "Q20.png"
-  if (-not (Wait-File "Q20.png" 60)) { throw "watching mode did not save Q20.png" }
-  Write-Host "Ctrl+F2 watching -> Q20.png OK"
+  # --- Ctrl+F3 on a page WITHOUT the correct/incorrect tag ----------------------
+  $viewer = Show-Page "Q9.png"; Start-Sleep 3
+  Press-CtrlF 3
+  if (-not (Wait-File "Q9.png" 40)) { throw "Ctrl+F3 did not save Q9.png (no tag)" }
+  Write-Host "Ctrl+F3 (no tag) -> Q9.png OK"
+
+  # --- Ctrl+F2: watching mode ignores untagged pages, captures tagged ones -------
+  Press-CtrlF 2; Start-Sleep 8
+  if (Test-Path (Join-Path $out "Q9 (2).png")) { throw "watching mode captured an untagged page" }
+  Stop-Process -Id $viewer.Id -Force; $viewer = $null
+  $viewer = Show-Page "Q19.png"
+  if (-not (Wait-File "Q19.png" 60)) { throw "watching mode did not save Q19.png" }
+  Write-Host "Ctrl+F2 watching -> Q19.png OK"
   Start-Sleep 5
   $files = (Get-ChildItem $out -Filter *.png).Name
   Write-Host "Saved: $($files -join ', ')"
-  if (($files | Where-Object { $_ -like "Q20*" }).Count -ne 1) { throw "Q20 saved more than once" }
+  if (($files | Where-Object { $_ -like "Q19*" }).Count -ne 1) { throw "Q19 saved more than once" }
   Write-Host "E2E PASSED"
 }
 finally {

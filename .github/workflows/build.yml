@@ -55,7 +55,7 @@ jobs:
       - name: Self-test the built exe OFFLINE
         shell: pwsh
         run: |
-          $imgs = (Get-ChildItem Sample_Images\*.png).FullName
+          $imgs = (Get-ChildItem tests\fixtures\pages\*.png).FullName
           $p = Start-Process dist\Phosphorous\Phosphorous.exe -ArgumentList (@("--selftest") + $imgs) -Wait -PassThru
           Get-Content "$env:APPDATA\Phosphorous\phosphorous.log"
           if ($p.ExitCode -ne 0) { throw "selftest failed ($($p.ExitCode))" }
@@ -99,6 +99,10 @@ jobs:
         shell: pwsh
         run: pwsh tools/ci_e2e.ps1 -Exe dist\Phosphorous\Phosphorous.exe
 
+      - name: Self-update file swap (OFFLINE)
+        shell: pwsh
+        run: pwsh tools/ci_update_test.ps1 -Dist dist\Phosphorous
+
       - name: Restore network
         if: always()
         shell: pwsh
@@ -108,15 +112,16 @@ jobs:
         shell: pwsh
         run: Compress-Archive -Path dist\Phosphorous -DestinationPath Phosphorous-windows.zip
 
-      # Download from the repo's Releases page ("latest" pre-release, private
-      # like the repo). Release files don't use the Actions artifact quota.
-      - name: Publish to the "latest" release
-        if: github.event_name != 'pull_request'
+      # A release is published whenever phosphorous/__init__.py has a version
+      # that hasn't been released yet. The app's updater picks it up.
+      - name: Publish release (new version only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete latest --yes --cleanup-tag 2>$null
-          gh release create latest Phosphorous-windows.zip --prerelease --target $env:GITHUB_SHA `
-            --title "Phosphorous (latest build)" `
-            --notes "Automatic build of $env:GITHUB_SHA. Unzip and run Phosphorous\Phosphorous.exe."
+          $ver = python -c "import phosphorous; print(phosphorous.__version__)"
+          gh release view "v$ver" *> $null
+          if ($LASTEXITCODE -eq 0) { Write-Host "v$ver already released - nothing to publish"; exit 0 }
+          gh release create "v$ver" Phosphorous-windows.zip --target $env:GITHUB_SHA `
+            --title "Phosphorous $ver" --generate-notes --latest

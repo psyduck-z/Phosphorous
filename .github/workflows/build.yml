@@ -47,6 +47,7 @@ jobs:
           python -c "import socket; socket.create_connection(('1.1.1.1', 443), 5)"
           if ($LASTEXITCODE -eq 0) { throw "network is still reachable - offline test would be meaningless" }
           Write-Host "Network blocked for $exe and $py"
+          exit 0  # the failed connection above is the expected result
 
       - name: Detector accuracy OFFLINE
         run: python tools/evaluate.py

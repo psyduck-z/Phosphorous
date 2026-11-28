@@ -55,11 +55,25 @@ Log file: `%APPDATA%\Phosphorous\phosphorous.log`.
 
 ## Logo
 
-A placeholder green glow is bundled for now. To use your own logo:
+The logo is the blue energy orb. `phosphorous/assets/logo_source.png` is the
+original, and `logo.png` / `logo.ico` are made from it (black turned
+transparent, cropped square). To try another logo without rebuilding, drop a
+square PNG at `%APPDATA%\Phosphorous\logo.png` and restart. To bake it into the
+exe, run `python tools/make_icon.py path\to\logo.png`, then rebuild.
 
-* **Without rebuilding:** drop a square PNG (transparent background works best)
-  at `%APPDATA%\Phosphorous\logo.png`, then restart.
-* **In the exe/tray icon:** `python tools/make_icon.py path\to\logo.png`, then rebuild.
+## Offline & startup
+
+* **Fully offline.** The OCR models ship inside the app and nothing is ever
+  downloaded or sent. CI firewall-blocks the exe, confirms the block is real,
+  then runs the accuracy gate, the self-test and a full launch with no network.
+* **Starts with Windows** (on by default). It adds a per-user startup entry
+  (no admin needed) and re-points it on every launch, so moving the folder is
+  fine. Starting with Windows turns on the tray app only. Watching still starts
+  with Ctrl+F2. To turn it off, untick *Start with Windows* in the tray menu.
+* **Unzip first.** If you run the exe straight from inside the zip, Windows
+  runs a temporary copy, so Phosphorous won't register that copy for startup.
+  Put the `Phosphorous` folder somewhere permanent, e.g.
+  `%LOCALAPPDATA%\Programs\Phosphorous`.
 
 ## The model and accuracy
 

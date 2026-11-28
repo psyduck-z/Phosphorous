@@ -1,0 +1,71 @@
+"""User settings, stored as JSON in %APPDATA%\\Phosphorous\\config.json."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sys
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+
+log = logging.getLogger(__name__)
+
+
+def data_dir() -> Path:
+    if sys.platform == "win32":
+        base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    d = base / "Phosphorous"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+@dataclass
+class Config:
+    save_folder: str = ""
+    hotkey: str = "ctrl+f2"
+    # File name without extension. Fields: {question} {total} {status}
+    filename_template: str = "Q{question}"
+    # When the file already exists: "number" -> "Q16 (2).png", "overwrite", "skip"
+    if_exists: str = "number"
+    # Which result tags count as a review screen.
+    statuses: list[str] = field(default_factory=lambda: ["CORRECT", "INCORRECT"])
+    # "monitor" = the screen the question is on, "all" = every monitor stitched.
+    capture: str = "monitor"
+    scan_interval_s: float = 0.6       # how often the screen is checked
+    full_scan_interval_s: float = 2.0  # min gap between whole-screen OCR passes
+    confirm_scans: int = 2             # identical reads needed before saving
+    min_confidence: float = 0.5
+    ocr_max_side: int = 2048
+    toast_size: int = 18               # logical px (scaled for DPI)
+    toast_opacity: float = 0.35
+    toast_ms: int = 1100
+    start_with_windows: bool = False
+
+    @classmethod
+    def path(cls) -> Path:
+        return data_dir() / "config.json"
+
+    @classmethod
+    def load(cls) -> "Config":
+        p = cls.path()
+        cfg = cls()
+        if p.exists():
+            try:
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                known = {f.name for f in fields(cls)}
+                for k, v in raw.items():
+                    if k in known:
+                        setattr(cfg, k, v)
+            except Exception:
+                log.exception("Could not read %s, using defaults", p)
+        cfg.save()  # writes any new defaults so they are discoverable
+        return cfg
+
+    def save(self) -> None:
+        try:
+            self.path().write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
+        except Exception:
+            log.exception("Could not write config")

@@ -1,0 +1,50 @@
+name: Build Windows app
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Install
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Unit tests
+        run: python -m pytest -q tests
+
+      - name: Detector accuracy (must be 100%)
+        run: python tools/evaluate.py
+
+      - name: Build exe
+        run: pyinstaller --noconfirm Phosphorous.spec
+
+      - name: Self-test the built exe
+        shell: pwsh
+        run: |
+          $imgs = (Get-ChildItem Sample_Images\*.png).FullName
+          $p = Start-Process dist\Phosphorous\Phosphorous.exe -ArgumentList (@("--selftest") + $imgs) -Wait -PassThru
+          Get-Content "$env:APPDATA\Phosphorous\phosphorous.log"
+          if ($p.ExitCode -ne 0) { throw "selftest failed ($($p.ExitCode))" }
+
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path dist\Phosphorous -DestinationPath Phosphorous-windows.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Phosphorous-windows
+          path: Phosphorous-windows.zip
+          retention-days: 30

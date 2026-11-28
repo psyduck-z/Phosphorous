@@ -1,0 +1,282 @@
+"""Screen understanding for Phosphorous.
+
+Runs a local OCR model (PP-OCRv4 via ONNX Runtime, bundled with
+``rapidocr_onnxruntime``) over an image and looks for the two things that
+identify a CBT review screen:
+
+* the result tag  ``My Answer : CORRECT`` / ``My Answer : INCORRECT``
+* the header      ``Question 16 of 35`` (cross-checked with ``Review Sequence 16``)
+
+A screen only counts as a hit when the tag is present AND a question number
+can be read. Everything here is platform independent so it can be evaluated
+on any OS (see ``tools/evaluate.py``).
+"""
+
+from __future__ import annotations
+
+import re
+import threading
+from dataclasses import dataclass, field
+
+import numpy as np
+
+# --------------------------------------------------------------------------- #
+# Data types
+# --------------------------------------------------------------------------- #
+
+Box = tuple[int, int, int, int]  # x0, y0, x1, y1
+
+
+@dataclass
+class OcrItem:
+    text: str
+    conf: float
+    box: Box
+
+    @property
+    def h(self) -> int:
+        return self.box[3] - self.box[1]
+
+    @property
+    def cy(self) -> float:
+        return (self.box[1] + self.box[3]) / 2
+
+
+@dataclass
+class Line:
+    items: list[OcrItem] = field(default_factory=list)
+
+    @property
+    def text(self) -> str:
+        return " ".join(i.text for i in sorted(self.items, key=lambda i: i.box[0]))
+
+    @property
+    def compact(self) -> str:
+        return compact(self.text)
+
+    @property
+    def conf(self) -> float:
+        return min(i.conf for i in self.items)
+
+    @property
+    def box(self) -> Box:
+        return union([i.box for i in self.items])
+
+
+@dataclass
+class Detection:
+    question: int
+    total: int | None
+    status: str  # canonical upper-case, e.g. "INCORRECT"
+    confidence: float
+    tag_box: Box
+    question_box: Box | None
+
+    def rois(self, width: int, height: int) -> list[Box]:
+        """Small padded regions around each anchor, clipped to the image.
+
+        Re-reading only these (instead of the whole screen) is the fast path
+        while the review page stays in the same place.
+        """
+        out: list[Box] = []
+        for b in (self.tag_box, self.question_box):
+            if b is None:
+                continue
+            w, h = b[2] - b[0], b[3] - b[1]
+            px, py = max(60, int(w * 0.6)), max(40, h * 2)
+            out.append((max(0, b[0] - px), max(0, b[1] - py),
+                        min(width, b[2] + px), min(height, b[3] + py)))
+        return out
+
+    def key(self) -> tuple[int, str]:
+        return (self.question, self.status)
+
+
+# --------------------------------------------------------------------------- #
+# Text helpers
+# --------------------------------------------------------------------------- #
+
+def compact(s: str) -> str:
+    """Lower-case, unify look-alike punctuation, drop whitespace."""
+    s = s.lower()
+    s = s.replace("：", ":").replace("﹕", ":").replace("∶", ":")
+    return re.sub(r"\s+", "", s)
+
+
+def union(boxes: list[Box]) -> Box:
+    return (min(b[0] for b in boxes), min(b[1] for b in boxes),
+            max(b[2] for b in boxes), max(b[3] for b in boxes))
+
+
+STATUS_WORDS = {
+    "incorrect": "INCORRECT",
+    "correct": "CORRECT",
+    "notanswered": "NOT ANSWERED",
+    "unanswered": "UNANSWERED",
+}
+
+# "My Answer : INCORRECT"  (OCR commonly yields "MyAnsWer:INCORRECT")
+# Either the "my" prefix or the colon must be there, so "Show Answer" + a
+# stray "correct" word elsewhere on the line cannot fire.
+_STATUS_ALT = "incorrect|correct|notanswered|unanswered"
+TAG_RE = re.compile(
+    rf"(?:my[a-z]?answ?[e3]r[:;.,|!]*|answ?[e3]r[:;.,|!]+)({_STATUS_ALT})(?![a-z])"
+)
+QUESTION_RE = re.compile(r"(?<!\d)(\d{1,3})of(\d{1,3})(?!\d)")
+SEQUENCE_RE = re.compile(r"sequence(\d{1,3})(?!\d)")
+QUESTION_WORD_RE = re.compile(r"(ques|uest|stion|tion|ion|on)")
+
+
+def group_lines(items: list[OcrItem]) -> list[Line]:
+    """Join OCR boxes that sit on the same text row and are close together."""
+    n = len(items)
+    parent = list(range(n))
+
+    def find(a: int) -> int:
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    for i in range(n):
+        a = items[i]
+        for j in range(i + 1, n):
+            b = items[j]
+            h = max(a.h, b.h, 1)
+            if abs(a.cy - b.cy) > 0.5 * h:
+                continue
+            gap = max(a.box[0], b.box[0]) - min(a.box[2], b.box[2])
+            if gap <= 2.5 * h:
+                parent[find(i)] = find(j)
+
+    groups: dict[int, Line] = {}
+    for i in range(n):
+        groups.setdefault(find(i), Line()).items.append(items[i])
+    return list(groups.values())
+
+
+# --------------------------------------------------------------------------- #
+# Parsing (pure, unit-testable)
+# --------------------------------------------------------------------------- #
+
+def parse(items: list[OcrItem], statuses: set[str] | None = None,
+          min_conf: float = 0.5) -> Detection | None:
+    """Turn raw OCR items into a Detection, or None if this is not a hit."""
+    statuses = statuses or {"CORRECT", "INCORRECT"}
+    items = [i for i in items if i.conf >= min_conf and i.text.strip()]
+    if not items:
+        return None
+    lines = group_lines(items)
+
+    # ---- result tag -------------------------------------------------------
+    tag: tuple[float, Line, str] | None = None
+    for line in lines:
+        m = TAG_RE.search(line.compact)
+        if not m:
+            continue
+        status = STATUS_WORDS[m.group(1)]
+        if status not in statuses:
+            continue
+        if tag is None or line.conf > tag[0]:
+            tag = (line.conf, line, status)
+    if tag is None:
+        return None
+    tag_conf, tag_line, status = tag
+    tag_box = tag_line.box
+
+    # ---- "Review Sequence N" (secondary evidence) -------------------------
+    sequences: list[int] = []
+    for line in lines:
+        sequences += [int(x) for x in SEQUENCE_RE.findall(line.compact)]
+
+    # ---- "Question N of M" ------------------------------------------------
+    best: tuple[float, int, int | None, Line] | None = None
+    for line in lines:
+        c = line.compact
+        for m in QUESTION_RE.finditer(c):
+            q, tot = int(m.group(1)), int(m.group(2))
+            if q < 1:
+                continue
+            score = line.conf
+            near_word = bool(QUESTION_WORD_RE.search(c[max(0, m.start() - 10): m.start()]))
+            if near_word:
+                score += 2.0
+            if tot < q:
+                # Total partly hidden (cursor/overlay): "35 of 3". Only trust it
+                # when the word "Question" sits right before the number.
+                if not near_word:
+                    continue
+                tot = None
+                score -= 0.5
+            if q in sequences:
+                score += 2.0
+            if len(c) > 24:  # long sentence, e.g. "fall by 2 of 3 parts..."
+                score -= 3.0
+            if line.box[1] < tag_box[1]:  # header sits above the tag
+                score += 0.5
+            if best is None or score > best[0]:
+                best = (score, q, tot, line)
+
+    if best is not None and best[0] >= 1.0:
+        _, q, tot, qline = best
+        return Detection(q, tot, status, min(tag_conf, qline.conf), tag_box, qline.box)
+
+    if sequences:  # header unreadable but "Review Sequence N" is
+        seq_line = next(l for l in lines if SEQUENCE_RE.search(l.compact))
+        return Detection(sequences[0], None, status, min(tag_conf, seq_line.conf),
+                         tag_box, seq_line.box)
+    return None
+
+
+# --------------------------------------------------------------------------- #
+# OCR engine
+# --------------------------------------------------------------------------- #
+
+class Detector:
+    """Thread-safe wrapper around the local OCR model."""
+
+    def __init__(self, det_limit_side_len: int = 2048, statuses: set[str] | None = None,
+                 min_conf: float = 0.5):
+        self._limit = det_limit_side_len
+        self._engine = None
+        self._lock = threading.Lock()
+        self.statuses = statuses or {"CORRECT", "INCORRECT"}
+        self.min_conf = min_conf
+
+    def _get_engine(self):
+        if self._engine is None:
+            from rapidocr_onnxruntime import RapidOCR
+
+            self._engine = RapidOCR(det_limit_type="max", det_limit_side_len=self._limit,
+                                    use_cls=False)
+        return self._engine
+
+    def warm_up(self) -> None:
+        with self._lock:
+            self._get_engine()
+
+    def ocr(self, img: np.ndarray) -> list[OcrItem]:
+        """img: HxWx3 RGB uint8."""
+        with self._lock:
+            result, _ = self._get_engine()(img, use_cls=False)
+        items: list[OcrItem] = []
+        for pts, text, conf in result or []:
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            items.append(OcrItem(str(text), float(conf),
+                                 (int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys)))))
+        return items
+
+    def detect(self, img: np.ndarray, regions: list[Box] | None = None) -> Detection | None:
+        """Detect on the whole image, or only inside ``regions`` (image coords)."""
+        if not regions:
+            return parse(self.ocr(img), self.statuses, self.min_conf)
+        items: list[OcrItem] = []
+        for x0, y0, x1, y1 in regions:
+            crop = np.ascontiguousarray(img[y0:y1, x0:x1])
+            if crop.size == 0:
+                continue
+            for it in self.ocr(crop):
+                b = it.box
+                items.append(OcrItem(it.text, it.conf, (b[0] + x0, b[1] + y0, b[2] + x0, b[3] + y0)))
+        return parse(items, self.statuses, self.min_conf)

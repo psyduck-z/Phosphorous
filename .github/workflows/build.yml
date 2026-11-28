@@ -6,14 +6,17 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -43,8 +46,15 @@ jobs:
         shell: pwsh
         run: Compress-Archive -Path dist\Phosphorous -DestinationPath Phosphorous-windows.zip
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Phosphorous-windows
-          path: Phosphorous-windows.zip
-          retention-days: 30
+      # Download from the repo's Releases page ("latest" pre-release, private
+      # like the repo). Release files don't use the Actions artifact quota.
+      - name: Publish to the "latest" release
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag 2>$null
+          gh release create latest Phosphorous-windows.zip --prerelease --target $env:GITHUB_SHA `
+            --title "Phosphorous (latest build)" `
+            --notes "Automatic build of $env:GITHUB_SHA. Unzip and run Phosphorous\Phosphorous.exe."

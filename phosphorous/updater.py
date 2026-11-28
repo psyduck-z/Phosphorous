@@ -134,6 +134,7 @@ def extract(zip_path: Path, staging: Path) -> Path:
 HELPER = r'''
 param([string]$App, [string]$New, [int]$WaitPid, [string]$Log, [int]$Relaunch)
 function Say($m) { Add-Content -Path $Log -Value ("{0:u} updater: {1}" -f (Get-Date), $m) }
+Say "waiting for Phosphorous (pid $WaitPid) to close"
 try { Wait-Process -Id $WaitPid -Timeout 60 -ErrorAction SilentlyContinue } catch {}
 Start-Sleep -Milliseconds 500
 $moved = @()
@@ -172,13 +173,22 @@ def apply(zip_path: Path, app_dir: Path, wait_pid: int, log_path: Path,
     new_root = extract(zip_path, work / "staging")
     helper = work / "apply-update.ps1"
     helper.write_text(HELPER, encoding="utf-8")
-    flags = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED | NEW_GROUP | NO_WINDOW
+    args = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", str(helper), "-App", str(app_dir), "-New", str(new_root),
+            "-WaitPid", str(wait_pid), "-Log", str(log_path), "-Relaunch", "1" if relaunch else "0"]
+    # NO_WINDOW gives PowerShell an invisible console (it dies without one, so
+    # never DETACHED_PROCESS). BREAKAWAY keeps it alive after we exit even if
+    # we run inside a job object; fall back if the job forbids breaking away.
+    NO_WINDOW, NEW_GROUP, BREAKAWAY = 0x08000000, 0x00000200, 0x01000000
     log.info("Handing over to updater: %s -> %s", new_root, app_dir)
-    return subprocess.Popen(
-        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
-         "-File", str(helper), "-App", str(app_dir), "-New", str(new_root),
-         "-WaitPid", str(wait_pid), "-Log", str(log_path), "-Relaunch", "1" if relaunch else "0"],
-        creationflags=flags, close_fds=True)
+    try:
+        return subprocess.Popen(args, creationflags=NO_WINDOW | NEW_GROUP | BREAKAWAY,
+                                close_fds=True, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return subprocess.Popen(args, creationflags=NO_WINDOW | NEW_GROUP, close_fds=True,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
 
 
 def can_self_update() -> bool:

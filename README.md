@@ -22,8 +22,15 @@ doesn't take focus, and is left out of the screenshots themselves.
 4. Step through the review questions. Each new question is saved once.
 5. Press **Ctrl+F2** again to stop.
 
-Tray menu: toggle watching, choose/open the save folder, start with Windows,
-open the settings file, quit.
+**Ctrl+F3 saves a screenshot right now**, named after the question number
+(`Q16.png`), whether or not the CORRECT/INCORRECT tag is showing. The screen
+is grabbed the instant you press the keys. If no question number is visible,
+the screenshot is still saved as `Screenshot <date time>.png`. A second
+Ctrl+F3 on the same question makes `Q16 (2).png`, and watching mode won't
+re-save a question you've already captured with Ctrl+F3.
+
+Tray menu: toggle watching, capture now, choose/open the save folder, start with
+Windows, open the settings file, quit.
 
 ### How it decides when to take the photo
 
@@ -43,7 +50,9 @@ open the settings file, quit.
 
 | key | default | meaning |
 |---|---|---|
-| `hotkey` | `ctrl+f2` | e.g. `ctrl+shift+f9`, `alt+q` |
+| `hotkey` | `ctrl+f2` | start/stop watching, e.g. `ctrl+shift+f9`, `alt+q` |
+| `capture_hotkey` | `ctrl+f3` | screenshot now |
+| `manual_filename_template` | `Q{question}` | name for Ctrl+F3 shots, e.g. `Q{question} {status}` |
 | `filename_template` | `Q{question}` | fields: `{question}` `{total}` `{status}` |
 | `if_exists` | `number` | `number`, `overwrite`, or `skip` |
 | `statuses` | `["CORRECT","INCORRECT"]` | which tags trigger a capture |
@@ -96,7 +105,7 @@ It also runs negatives that must **not** trigger a capture: the tag erased,
 the page body only, and an empty desktop.
 
 ```
-python tools/evaluate.py      ->  Accuracy: 55/55 = 100.0%
+python tools/evaluate.py      ->  Accuracy: 79/79 = 100.0%
 ```
 
 **If it ever misses a screen:** save that screenshot into `Sample_Images/`, add

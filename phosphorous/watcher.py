@@ -10,7 +10,9 @@ Per monitor, every ``scan_interval_s``:
 3. A capture is only taken once the same question + status has been read on
    ``confirm_scans`` consecutive, visually stable frames - so half-rendered
    pages and page transitions are never saved.
-4. Each question number is saved once per watching session.
+4. Each question number is saved once: never twice in a session, and (by
+   default, ``if_exists="skip"``) not at all if its file is already in the
+   folder - e.g. after Ctrl+F3, or when watching is restarted.
 """
 
 from __future__ import annotations

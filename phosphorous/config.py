@@ -35,7 +35,9 @@ class Config:
     filename_template: str = "Q{question}"
     manual_filename_template: str = "Q{question}"  # for the capture hotkey
     # When the file already exists: "number" -> "Q16 (2).png", "overwrite", "skip"
-    if_exists: str = "number"
+    # one file per question: watching skips a question already in the folder,
+    # Ctrl+F3 replaces it. "number" keeps every copy (Q16 (2).png ...).
+    if_exists: str = "skip"
     # Which result tags count as a review screen.
     statuses: list[str] = field(default_factory=lambda: ["CORRECT", "INCORRECT"])
     # "monitor" = the screen the question is on, "all" = every monitor stitched.
@@ -52,7 +54,7 @@ class Config:
     check_for_updates: bool = True
     update_repo: str = "psyduck-z/Phosphorous"
     last_update_check: float = 0.0
-    version: int = 3  # settings format; bumped when a default must be re-applied
+    version: int = 4  # settings format; bumped when a default must be re-applied
 
     @classmethod
     def path(cls) -> Path:
@@ -76,7 +78,9 @@ class Config:
                 if ver < 3 and (cfg.toast_size, cfg.toast_opacity, cfg.toast_ms) == OLD_TOAST:
                     # the first popup was too faint to notice; only replaced if never changed
                     cfg.toast_size, cfg.toast_opacity, cfg.toast_ms = NEW_TOAST
-                cfg.version = 3
+                if ver < 4 and cfg.if_exists == "number":
+                    cfg.if_exists = "skip"  # old default made Q16 (2).png duplicates
+                cfg.version = 4
             except Exception:
                 log.exception("Could not read %s, using defaults", p)
         cfg.save()  # writes any new defaults so they are discoverable

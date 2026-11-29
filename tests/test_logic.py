@@ -124,8 +124,8 @@ class FakeDetector:
         return None
 
 
-def make_watcher(tmp_path):
-    cfg = Config(save_folder=str(tmp_path), full_scan_interval_s=0.0, confirm_scans=2)
+def make_watcher(tmp_path, **kw):
+    cfg = Config(save_folder=str(tmp_path), full_scan_interval_s=0.0, confirm_scans=2, **kw)
     g = FakeGrabber()
     det = FakeDetector(g)
     w = Watcher(cfg, det, lambda: g)
@@ -183,8 +183,16 @@ def test_inactive_does_nothing(tmp_path):
     assert run(w, g, ["Q3", "Q3"]) == [] and det.calls == []
 
 
-def test_new_session_resets(tmp_path):
+def test_restarting_watching_makes_no_duplicates(tmp_path):
     w, g, _ = make_watcher(tmp_path)
+    assert run(w, g, ["Q3", "Q3"]) == ["Q3.png"]
+    w.activate(tmp_path)  # Ctrl+F2 off/on, or the app restarted
+    assert run(w, g, ["desktop", "Q3", "Q3", "Q4", "Q4"]) == ["Q4.png"]
+    assert sorted(p.name for p in tmp_path.glob("*.png")) == ["Q3.png", "Q4.png"]
+
+
+def test_keep_every_copy_is_still_possible(tmp_path):
+    w, g, _ = make_watcher(tmp_path, if_exists="number")
     assert run(w, g, ["Q3", "Q3"]) == ["Q3.png"]
     w.activate(tmp_path)
     assert run(w, g, ["Q3", "Q3"]) == ["Q3 (2).png"]
@@ -258,9 +266,15 @@ def test_capture_now_never_drops_a_press(tmp_path):
     r = capture_now(Config(if_exists="skip"), det, g, tmp_path, now=lambda: 0)
     assert r.detection is None and r.path.name.startswith("Screenshot ") and r.path.exists()
     det = LabelDetector(g, {"desktop": (4, "INCORRECT")})
-    a = capture_now(Config(if_exists="skip"), det, g, tmp_path)
-    b = capture_now(Config(if_exists="skip"), det, g, tmp_path)
-    assert (a.path.name, b.path.name) == ("Q4.png", "Q4 (2).png")
+    a = capture_now(Config(), det, g, tmp_path)
+    (tmp_path / "Q4.png").write_bytes(b"old")
+    b = capture_now(Config(), det, g, tmp_path)
+    # pressed twice on Q4: still one file, holding the newest screen
+    assert a.path.name == b.path.name == "Q4.png"
+    assert (tmp_path / "Q4.png").read_bytes() != b"old"
+    assert sorted(p.name for p in tmp_path.glob("Q4*")) == ["Q4.png"]
+    c = capture_now(Config(if_exists="number"), det, g, tmp_path)
+    assert c.path.name == "Q4 (2).png"
 
 
 def test_capture_now_uses_cursor_monitor_when_nothing_found(tmp_path):
@@ -332,7 +346,8 @@ def test_faint_popup_defaults_are_upgraded_once(tmp_path, monkeypatch):
     (tmp_path / "config.json").write_text(json.dumps(
         {"version": 2, "toast_size": 18, "toast_opacity": 0.35, "toast_ms": 1100}))
     c = cmod.Config.load()
-    assert (c.toast_size, c.toast_opacity, c.toast_ms) == cmod.NEW_TOAST and c.version == 3
+    assert (c.toast_size, c.toast_opacity, c.toast_ms) == cmod.NEW_TOAST and c.version == 4
+    assert c.if_exists == "skip"  # old "number" default made duplicates
     # a size the user picked themselves is kept
     (tmp_path / "config.json").write_text(json.dumps(
         {"version": 2, "toast_size": 22, "toast_opacity": 0.35, "toast_ms": 1100}))

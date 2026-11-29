@@ -64,13 +64,16 @@ def capture_now(cfg, detector, grabber, folder: Path, cursor: tuple[int, int] | 
         idx = monitor_at(monitors, cursor) or 0
     image = whole if whole is not None else frames[idx]
 
-    mode = "overwrite" if cfg.if_exists == "overwrite" else "number"  # never drop a key press
     if det is not None:
+        # One file per question: a key press is never dropped, it replaces the
+        # earlier shot of that question (unless the user wants every copy).
+        mode = "number" if cfg.if_exists == "number" else "overwrite"
         path = build_path(folder, cfg.manual_filename_template, mode, question=det.question,
                           total=det.total or "", status=det.status or "UNKNOWN")
     else:
         stamp = time.strftime("%Y-%m-%d %H%M%S", time.localtime(now()))
-        path = build_path(folder, f"Screenshot {stamp}", mode, question="", total="", status="")
+        path = build_path(folder, f"Screenshot {stamp}", "number", question="", total="",
+                          status="")
     save_png(image, path)
     log.info("Manual capture -> %s (%s)", path,
              f"Q{det.question} {det.status or 'no tag'}" if det else "no question found")

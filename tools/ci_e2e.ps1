@@ -76,6 +76,20 @@ try {
   $files = (Get-ChildItem $out -Filter *.png).Name
   Write-Host "Saved: $($files -join ', ')"
   if (($files | Where-Object { $_ -like "Q19*" }).Count -ne 1) { throw "Q19 saved more than once" }
+
+  # --- no duplicates: restart watching on the same page, then Ctrl+F3 on it -------
+  Press-CtrlF 2; Start-Sleep 2; Press-CtrlF 2; Start-Sleep 12   # off, on again
+  $q19 = Join-Path $out "Q19.png"
+  $before = (Get-Item $q19).LastWriteTimeUtc
+  Press-CtrlF 3
+  for ($t = 0; $t -lt 40 -and (Get-Item $q19).LastWriteTimeUtc -eq $before; $t++) { Start-Sleep 1 }
+  if ((Get-Item $q19).LastWriteTimeUtc -eq $before) { throw "Ctrl+F3 did not replace Q19.png" }
+  Start-Sleep 3
+  $files = (Get-ChildItem $out -Filter *.png).Name
+  Write-Host "Saved: $($files -join ', ')"
+  $dups = $files | Where-Object { $_ -like "* (*).png" }
+  if ($dups) { throw "duplicates made: $($dups -join ', ')" }
+  Write-Host "No duplicates (restart watching + Ctrl+F3 on a saved question) OK"
   Write-Host "E2E PASSED"
 }
 finally {

@@ -47,9 +47,13 @@ zip, and run `Phosphorous.exe`.
 **Ctrl+F3 saves a screenshot right now**, named after the question number
 (`Q16.png`), whether or not the CORRECT/INCORRECT tag is showing. The screen
 is grabbed the instant you press the keys. If no question number is visible,
-the screenshot is still saved as `Screenshot <date time>.png`. A second
-Ctrl+F3 on the same question makes `Q16 (2).png`, and watching mode won't
-re-save a question you've already captured with Ctrl+F3.
+the screenshot is still saved as `Screenshot <date time>.png`.
+
+**One file per question, never duplicates.** If `Q16.png` is already in the
+folder, watching mode leaves it alone, even after you restart watching or the
+app. Ctrl+F3 on Q16 replaces it with the current screen. **Use a separate
+folder for each test,** because Q16 of the next test would otherwise count as
+already saved. Settings → *Browse…* switches folders quickly.
 
 **Tray:** left-click opens Settings. Right-click for watching, capture now,
 open save folder, Settings, *Update to …* (when an update is available) and
@@ -71,8 +75,8 @@ marked as done, so showing it again retries.
 * It saves only after the same question and result are read on 2 frames in a
   row with no visual change, so half-loaded pages and page transitions are
   never saved.
-* Each question number is saved once per watching session. If the file already
-  exists, it becomes `Q16 (2).png` and nothing is overwritten.
+* Each question is saved once. If `Q16.png` already exists in the folder,
+  for example from Ctrl+F3 or an earlier run, it's skipped.
 
 ## Settings
 
@@ -89,7 +93,7 @@ are only there:
 | `capture_hotkey` | `ctrl+f3` | screenshot now |
 | `manual_filename_template` | `Q{question}` | name for Ctrl+F3 shots, e.g. `Q{question} {status}` |
 | `filename_template` | `Q{question}` | fields: `{question}` `{total}` `{status}` |
-| `if_exists` | `number` | `number`, `overwrite`, or `skip` |
+| `if_exists` | `skip` | `skip`: one file per question (watching skips, Ctrl+F3 replaces). `overwrite`: both replace. `number`: keep every copy as `Q16 (2).png` |
 | `statuses` | `["CORRECT","INCORRECT"]` | which tags trigger a capture |
 | `capture` | `monitor` | `monitor` = screen the question is on, `all` = every monitor |
 | `toast_size` / `toast_opacity` / `toast_ms` | `30` / `0.7` / `1600` | the popup (also in Settings) |

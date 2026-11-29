@@ -375,15 +375,23 @@ class SettingsWindow:
         self.refresh()
         self._tick()
         _dark_titlebar(self.win)
-        self.win.update_idletasks()
-        w, h = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
-        x = max(0, (self.win.winfo_screenwidth() - w) // 2)
-        y = max(0, (self.win.winfo_screenheight() - h) // 3)
-        self.win.geometry(f"+{x}+{y}")
+        self._place()
         self.win.lift()
         self.win.attributes("-topmost", True)
         self.win.after(200, lambda: self.win.attributes("-topmost", False))
         self.win.focus_force()
+
+    def _place(self) -> None:
+        """Centre in the usable screen area (above the taskbar), never off-screen."""
+        self.win.update_idletasks()
+        w, h = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
+        area = winutil.work_area() or (0, 0, self.win.winfo_screenwidth(),
+                                       self.win.winfo_screenheight() - px(48))
+        left, top, right, bottom = area
+        chrome = px(40)  # title bar + borders
+        x = left + max(0, (right - left - w) // 2)
+        y = top + max(0, (bottom - top - h - chrome) // 2)
+        self.win.geometry(f"+{x}+{y}")
 
     # ---- building blocks ----------------------------------------------------------
     def _card(self, parent, title: str) -> tk.Frame:
@@ -448,8 +456,8 @@ class SettingsWindow:
 
         self._build_watch(left)
         self._build_folder(left)
-        self._build_shortcuts(left)
-        self._build_indicator(right)
+        self._build_indicator(left)
+        self._build_shortcuts(right)
         self._build_general(right)
 
         foot = tk.Frame(outer, bg=BG)

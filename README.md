@@ -11,7 +11,8 @@ question number (`Q16.png`, `Q20.png`, ...). The page must show:
 
 Then it fills in **`Answers.xlsx`** for you: for each wrong answer it clicks
 **Show Answer**, sees which option turned blue, writes the right letter down,
-and clicks **Next**. You can sit back while it goes through the whole review.
+and clicks **Hide Answer** to put the page back. You just go from question to
+question.
 
 Each save is confirmed by a small, silent, semi-transparent blip of the logo in
 the bottom-left corner. It makes no sound, shows no Windows notification,
@@ -46,8 +47,9 @@ zip, and run `Phosphorous.exe`.
    grey while idle.
 2. Open the first question of the test review, then **tap Ctrl three times**
    (quickly, like a double-click). The tray icon lights up and watching starts.
-3. Hands off. Each question is saved once, its answer goes into
-   `Answers.xlsx`, and Phosphorous clicks on to the next one (see below).
+3. Go through the questions as usual. Each one is saved once and its answer
+   goes into `Answers.xlsx` (see below). On a wrong one, wait a moment while
+   it shows and hides the answer before moving on.
 4. Tap Ctrl three times again to stop. It stops clicking right away.
 
 **Tap Ctrl+Shift three times** (hold both, let go, three times) **to save a
@@ -62,7 +64,7 @@ app. Capture-now on Q16 replaces it with the current screen. **Use a separate
 folder for each test,** because Q16 of the next test would otherwise count as
 already saved. Settings → *Browse…* switches folders quickly.
 
-### Answers.xlsx and the autopilot
+### Answers.xlsx
 
 After each question's screenshot is saved (always the screenshot first):
 
@@ -71,7 +73,8 @@ After each question's screenshot is saved (always the screenshot first):
 2. **Correct:** your answer is the right one, so it's written down as is.
    **Incorrect:** it clicks **Show Answer**, waits for the page to change, and
    finds the option that turned blue. If the answer list is too long for the
-   screen, it scrolls down to look, then scrolls back up.
+   screen, it scrolls down to look, then scrolls back up. Then it clicks the
+   same button, now **Hide Answer**, so the page is back the way it was.
 3. It writes the row in `Answers.xlsx` in the save folder:
 
    | Question | Result | My answer | Correct answer |
@@ -83,16 +86,13 @@ After each question's screenshot is saved (always the screenshot first):
    notes in other columns, they're kept. If Excel has the file open (Excel
    locks it), the answers wait and are written as soon as you close it. The
    red blip and the Settings banner tell you when that happens.
-4. It clicks **Next** to go to the next question, and stops at the last one
-   (e.g. 35 of 35).
-
-It only clicks buttons whose text it reads on screen (*Show Answer*, *Next*),
-and puts the mouse pointer back where it was. A question whose answer is
-already in the sheet isn't clicked again. If it can't tell which option was
-marked, it writes **`?`** instead of guessing, and keeps that screen in
-`%APPDATA%\Phosphorous\unread\` so it can be improved. If there's no *Next*
-button, move to the next question yourself; everything else still happens on
-its own. You can turn off both parts in Settings → *Answers*.
+It only ever clicks the *Show Answer* / *Hide Answer* button, found by reading
+its text on screen, never anything else, and it never moves to another
+question. The mouse pointer is put back where it was. A correct question isn't
+clicked at all, and a question whose answer is already in the sheet isn't
+clicked again. If it can't tell which option was marked, it writes **`?`**
+instead of guessing, and keeps that screen in `%APPDATA%\Phosphorous\unread\`
+so it can be improved. Turn it off in Settings → *Answers*.
 
 **Tray:** left-click opens Settings. Right-click for watching, capture now,
 open save folder, Settings, *Update to …* (when an update is available) and
@@ -127,7 +127,7 @@ Below that you'll find:
 * the save folder and the file name pattern
 * both shortcuts: click the box, then either press a combination
   (`Ctrl+F2`) or tap a key a few times (Ctrl Ctrl Ctrl → `Ctrl ×3`)
-* *Answers*: fill in Answers.xlsx, and go to the next question by itself
+* *Answers*: fill in Answers.xlsx
 * the saved indicator's size, opacity and corner (left or right), with a live
   preview
 * Start with Windows
@@ -142,7 +142,7 @@ are only there:
 |---|---|---|
 | `hotkey` | `ctrl x3` | start/stop watching: taps (`ctrl x3`, `shift x2`) or a combination (`ctrl+f2`, `alt+q`) |
 | `capture_hotkey` | `ctrl+shift x3` | screenshot now |
-| `record_answers` / `auto_next` | `true` / `true` | the autopilot (also in Settings) |
+| `record_answers` | `true` | fill in Answers.xlsx (also in Settings) |
 | `sheet_rows` | `40` | question numbers written into Answers.xlsx up front |
 | `manual_filename_template` | `Q{question}` | name for capture-now shots, e.g. `Q{question} {status}` |
 | `filename_template` | `Q{question}` | fields: `{question}` `{total}` `{status}` |
@@ -171,13 +171,23 @@ tray menu and in Settings → Updates (*Check now* checks immediately).
 Installing does the following:
 
 1. downloads the release zip
-2. verifies its SHA-256 against the checksum GitHub publishes
+2. verifies its SHA-256 against the checksum published with the release
 3. closes Phosphorous and swaps in the new files (rolling back if anything
    fails)
 4. starts the new version
 
 Your settings live in `%APPDATA%` and are kept. To turn auto-checking off,
 untick it in Settings.
+
+If Settings says **Couldn't reach GitHub**, it also says why. School and
+office networks often get in the way: the GitHub API's hourly limit is shared
+by everyone on the network, or HTTPS is inspected with the network's own
+certificate. Phosphorous handles both: it checks certificates the way Windows
+and your browser do, and if the API is unavailable it reads the release page
+instead. If it still can't, download `Phosphorous-Setup.exe` from the
+releases page and run it; your settings are kept.
+`Phosphorous.exe --check-update` tries both routes and writes the result to the
+log.
 
 **Publishing an update:** bump `__version__` in `phosphorous/__init__.py` and
 push to `main`. CI tests and builds it, then publishes release `vX.Y.Z`.
@@ -228,9 +238,9 @@ since it has to read the number with or without the tag.
 
 The answer reading (`phosphorous/options.py`) finds the round option buttons
 by template matching, keeps the ones lined up in one column, and measures how
-blue each one is. `tests/test_autopilot.py` runs the whole Show Answer → sheet
-→ Next flow against a simulated review page that reacts to clicks and
-scrolling.
+blue each one is. `tests/test_autopilot.py` runs the whole Show Answer → read
+→ Hide Answer → sheet flow against a simulated review page that reacts to
+clicks and scrolling.
 
 ```
 python tools/evaluate.py      ->  Accuracy: 180/180 = 100.0%   (real + synthetic)
@@ -255,8 +265,8 @@ to `main`:
    * the exe self-test
    * a sign-in style launch
    * real Ctrl ×3 / Ctrl+Shift ×3 taps on synthetic pages
-   * the autopilot clicking through a clickable review (Show Answer → Next)
-     and the resulting Answers.xlsx
+   * a clickable review (Show Answer ↔ Hide Answer) gone through question by
+     question, and the resulting Answers.xlsx
    * a self-update file swap
    * the installer: install, a second launch, an upgrade over a running copy,
      `--quit`, and uninstall

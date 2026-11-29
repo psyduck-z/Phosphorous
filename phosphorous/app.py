@@ -98,6 +98,7 @@ class App:
         self.update_info: updater.UpdateInfo | None = None
         self.update_state = "idle"  # idle|checking|current|offline|downloading|failed
         self.update_progress = 0.0
+        self.update_error = ""  # why the last check couldn't reach GitHub
         self.hotkey_problem = ""
         self.save_problem = ""
         self.sheet_problem = ""
@@ -330,9 +331,11 @@ class App:
         self.q.put(("update_state", "checking"))
         try:
             info = updater.check(self.cfg.update_repo)
-        except ConnectionError:
+        except ConnectionError as e:
+            self.update_error = str(e)
             self.q.put(("update_result", ("offline", None, manual)))
             return
+        self.update_error = ""
         self.cfg.last_update_check = time.time()
         self.cfg.save()
         self.q.put(("update_result", ("current" if info is None else "available", info, manual)))
@@ -601,6 +604,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="check OCR/screen/popup/tray and exit")
     ap.add_argument("--settings", action="store_true", help="open the Settings window on start")
     ap.add_argument("--quit", action="store_true", help="close the running Phosphorous and exit")
+    ap.add_argument("--check-update", action="store_true",
+                    help="try both ways of reaching GitHub, log the result and exit")
     ap.add_argument("--version", action="version", version=__version__)
     args = ap.parse_args(argv)
 
@@ -615,6 +620,8 @@ def main(argv: list[str] | None = None) -> int:
         return selftest(args.selftest)
     if args.quit:
         return quit_running()
+    if args.check_update:
+        return check_update_cli()
     if not winutil.single_instance():
         # Started again (Start menu, double-click): bring up the running copy's Settings.
         delivered = winutil.signal_instance(winutil.EVENT_SHOW)
@@ -627,6 +634,21 @@ def main(argv: list[str] | None = None) -> int:
     log.info("Stopped")
     logging.shutdown()
     os._exit(0)  # don't let a stray library thread keep the process alive
+
+
+def check_update_cli() -> int:
+    """Diagnose updates: both routes must reach GitHub (exit code 0)."""
+    repo = Config.load().update_repo
+    ok = True
+    for route in ("api", "page"):
+        try:
+            info = updater.check(repo, routes=(route,))
+            log.info("check-update %s: OK (%s)", route,
+                     f"update {info.version}" if info else "up to date")
+        except ConnectionError as e:
+            ok = False
+            log.error("check-update %s: FAILED - %s", route, e)
+    return 0 if ok else 1
 
 
 def quit_running(timeout: float = 15.0) -> int:

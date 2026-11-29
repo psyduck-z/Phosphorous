@@ -1,17 +1,18 @@
-"""After a review screen is saved: reveal the right answer, write it down, move on.
+"""After a review screen is saved: reveal the right answer and write it down.
 
 For every question the watcher saves (screenshot first, always):
 
 1. Read which option you picked (the blue dot) from the screenshot.
-2. CORRECT: that's the right answer too.
+2. CORRECT: that's the right answer too. Nothing is clicked.
    INCORRECT: click "Show Answer", wait for the page to change, and see which
    option turned blue. If none of the visible ones did, scroll the answer list
-   and keep looking (long answer lists), then scroll back.
+   and keep looking (long answer lists), then scroll back. Then click the same
+   button again (it now says "Hide Answer") so the page is back as it was.
 3. Write Question / Result / My answer / Correct answer to Answers.xlsx.
-4. Click the "Next" button (if there is one) and wait for the next question.
 
-Only buttons whose text is read on screen are clicked ("Show Answer", "Next"),
-never a fixed position, and the mouse pointer is put back afterwards.
+Moving to the next question is up to you. Only buttons whose text is read on
+screen ("Show Answer", "Hide Answer") are ever clicked, and the mouse pointer
+is put back afterwards.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ log = logging.getLogger(__name__)
 
 # matched against a button's whole (compacted) label, so question text can't match
 SHOW_RE = re.compile(r"^(show|view|reveal)(the)?answ?[e3]?rs?$")
-NEXT_RE = re.compile(r"^(?:(?:next(?:question)?|continue)[>›»→]*|[>›»→]+)$")
+HIDE_RE = re.compile(r"^(hide|close)(the)?answ?[e3]?rs?$")
 # "Correct Answer : B" (if the page spells the letter out)
 LABEL_RE = re.compile(r"correctansw?[e3]?r?[:;.|]*\(?([a-h])\)?(?![a-z0-9])")
 
@@ -47,7 +48,7 @@ class Outcome:
     mine: str = ""
     correct: str = ""
     revealed: bool = False
-    advanced: bool = False
+    hidden: bool = False  # "Hide Answer" clicked afterwards
     note: str = ""
     sheet_error: str = ""
 
@@ -74,7 +75,7 @@ class Autopilot:
 
     @property
     def enabled(self) -> bool:
-        return bool(self.cfg.record_answers or self.cfg.auto_next)
+        return bool(self.cfg.record_answers)
 
     def sheet(self, folder: Path) -> AnswerSheet:
         folder = Path(folder)
@@ -99,38 +100,33 @@ class Autopilot:
         opts = op.find_options(frame)
         mine = op.selected(frame, opts)
         out.mine = op.letter(mine)
-        current = frame
-        sheet = self.sheet(folder) if self.cfg.record_answers else None
+        sheet = self.sheet(folder)
 
-        if sheet is not None:
-            if det.status == "CORRECT":
-                out.correct = out.mine
-            elif det.status == "INCORRECT":
-                if sheet.has_correct(det.question):
-                    out.correct = sheet.get(det.question).correct
-                    out.note = "answer already in the sheet"
+        if det.status == "CORRECT":
+            out.correct = out.mine  # nothing to click
+        elif det.status == "INCORRECT":
+            if sheet.has_correct(det.question):
+                out.correct = sheet.get(det.question).correct
+                out.note = "answer already in the sheet"
+            else:
+                after = self._reveal(grabber, mon, frame)
+                if after is None:
+                    out.note = "no Show Answer button found"
                 else:
-                    after = self._reveal(grabber, mon, frame)
-                    if after is None:
-                        out.note = "no Show Answer button found"
-                    else:
-                        out.revealed, current = True, after
-                        idx = self._read_correct(grabber, mon, frame, after, det, mine)
-                        out.correct = op.letter(idx) or "?"
-                        if idx is None:
-                            out.note = "couldn't tell which answer is marked"
-                            self._keep_for_diagnosis(after, det)
-            result = {"CORRECT": "✓", "INCORRECT": "✗"}.get(det.status, "")
-            sheet.record(det.question, result=result, mine=out.mine, correct=out.correct)
-            out.sheet_error = sheet.error
-
-        if self.cfg.auto_next and self.alive():
-            out.advanced, note = self._advance(grabber, mon, current, det, out.revealed)
-            if note:
-                out.note = f"{out.note}; {note}" if out.note else note
-        log.info("Q%s %s: mine=%s correct=%s%s%s", det.question, det.status, out.mine or "-",
-                 out.correct or "-", " (moved on)" if out.advanced else "",
-                 f" [{out.note}]" if out.note else "")
+                    out.revealed = True
+                    idx = self._read_correct(grabber, mon, frame, after, det, mine)
+                    out.correct = op.letter(idx) or "?"
+                    if idx is None:
+                        out.note = "couldn't tell which answer is marked"
+                        self._keep_for_diagnosis(after, det)
+                    out.hidden = self._hide(grabber, mon, after)
+                    if not out.hidden:
+                        out.note = (out.note + "; " if out.note else "") + "no Hide Answer button"
+        result = {"CORRECT": "✓", "INCORRECT": "✗"}.get(det.status, "")
+        sheet.record(det.question, result=result, mine=out.mine, correct=out.correct)
+        out.sheet_error = sheet.error
+        log.info("Q%s %s: mine=%s correct=%s%s", det.question, det.status, out.mine or "-",
+                 out.correct or "-", f" [{out.note}]" if out.note else "")
         return out
 
     # ---- steps --------------------------------------------------------------------------
@@ -213,28 +209,16 @@ class Autopilot:
                 self._wait_change(grabber, mon, cur, timeout=1.0)
         return found
 
-    def _advance(self, grabber, mon, frame, det: Detection, revealed: bool) -> tuple[bool, str]:
-        if det.total and det.question >= det.total:
-            return False, "last question"
-        btn = self.find_button(frame, NEXT_RE)
-        if btn is None and not revealed:
-            after = self._reveal(grabber, mon, frame)  # Next may only show up after it
-            if after is not None:
-                frame = after
-                btn = self.find_button(frame, NEXT_RE)
+    def _hide(self, grabber, mon, frame) -> bool:
+        """Click "Hide Answer" so the page is back the way it was."""
+        if not self.alive():
+            return False
+        btn = self.find_button(frame, HIDE_RE)
         if btn is None:
-            return False, "no Next button"
+            return False
         self._click(mon, btn)
-        h, w = frame.shape[:2]
-        end = self.clock() + 8.0
-        while self.clock() < end and self.alive():
-            self.sleep(0.4)
-            f = grabber.grab(mon)
-            d = (self.detector.detect(f, det.rois(w, h), require_tag=False)
-                 or self.detector.detect(f, require_tag=False))
-            if d is not None and d.question != det.question:
-                return True, ""
-        return False, "Next didn't change the question"
+        self._wait_change(grabber, mon, frame, timeout=3.0)
+        return True
 
     # ---- helpers ------------------------------------------------------------------------
     def find_button(self, frame: np.ndarray, pattern: re.Pattern) -> tuple[float, float] | None:

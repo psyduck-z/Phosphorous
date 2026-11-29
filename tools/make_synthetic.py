@@ -207,12 +207,12 @@ def main() -> None:
     print(f"wrote {len(labels)} pages to {OUT}")
 
     # A short review for the Show Answer flow (tools/ci_e2e.ps1 clicks through it):
-    # each page, then the same page after "Show Answer" with a Next button.
+    # each page, then the same page after "Show Answer" (the button says "Hide Answer").
     REVIEW.mkdir(parents=True, exist_ok=True)
     review = {}
     for n, (q, total, status, chosen, right, seed) in enumerate(REVIEW_PAGES, start=1):
         page(q, total, status, seed, chosen=chosen).save(REVIEW / f"R{n}.png", optimize=True)
-        page(q, total, status, seed, chosen=chosen, revealed=right, button="Next").save(
+        page(q, total, status, seed, chosen=chosen, revealed=right, button="Hide Answer").save(
             REVIEW / f"R{n}a.png", optimize=True)
         review[f"R{n}"] = {"question": q, "status": status, "mine": "ABCDE"[chosen],
                            "correct": "ABCDE"[right]}

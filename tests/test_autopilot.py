@@ -41,12 +41,12 @@ class Page:
     """One question of the review, as the browser would show it."""
 
     def __init__(self, q=16, total=35, status="INCORRECT", n=5, mine=2, correct=1, view=None,
-                 keep_mine=True, mark=FAINT, has_next=True, reveal_works=True):
+                 keep_mine=True, mark=FAINT, has_hide=True, reveal_works=True):
         self.q, self.total, self.status = q, total, status
         self.n, self.mine, self.correct = n, mine, correct
         self.view = view or n  # options visible without scrolling
         self.keep_mine, self.mark = keep_mine, mark
-        self.has_next, self.reveal_works = has_next, reveal_works
+        self.has_hide, self.reveal_works = has_hide, reveal_works
         self.revealed = False
         self.scroll = 0
 
@@ -59,6 +59,8 @@ class Page:
         d = ImageDraw.Draw(img)
         d.rectangle([0, 0, W, 46], fill=(36, 116, 186))
         d.text((420, 15), f"Question {self.q} of {self.total}", fill=(255, 255, 255))
+        # each question has its own figure on the left, like the real ones
+        d.rectangle([60, 100, 420, 100 + (self.q % 9 + 2) * 30], fill=(200, 220, 190))
         if self.revealed:
             d.text((60, 60), "Correct Answer", fill=(20, 20, 20))
         else:
@@ -84,7 +86,7 @@ class Page:
     def button(self) -> str | None:
         if not self.revealed:
             return "Show Answer"
-        return "Next" if self.has_next else "Hide Answer"
+        return "Hide Answer" if self.has_hide else None
 
 
 class Review:
@@ -110,8 +112,8 @@ class Review:
         p = self.page
         if not p.revealed:
             p.revealed = p.reveal_works
-        elif p.has_next and self.i + 1 < len(self.pages):
-            self.i += 1
+        elif p.has_hide:
+            p.revealed = False
 
     def scroll(self, x, y, notches):
         self.scrolls.append(notches)
@@ -196,16 +198,17 @@ def test_pick_correct_rules():
 @pytest.mark.parametrize("keep_mine,mark", [(True, FAINT), (False, BLUE), (True, BLUE)])
 def test_wrong_answer_is_revealed_and_written(tmp_path, keep_mine, mark):
     review = Review([Page(mine=2, correct=4, keep_mine=keep_mine, mark=mark)])
-    out = handle(pilot(review, tmp_path, auto_next=False), review, tmp_path)
-    assert (out.mine, out.correct, out.revealed) == ("C", "E", True)
+    out = handle(pilot(review, tmp_path), review, tmp_path)
+    assert (out.mine, out.correct, out.revealed, out.hidden) == ("C", "E", True, True)
     row = AnswerSheet(tmp_path).get(16)
     assert (row.result, row.mine, row.correct) == ("✗", "C", "E")
-    assert len(review.clicks) == 1  # just "Show Answer"
+    assert len(review.clicks) == 2  # "Show Answer", then the same button: "Hide Answer"
+    assert not review.page.revealed  # page is back the way it was
 
 
 def test_correct_answer_needs_no_click(tmp_path):
     review = Review([Page(status="CORRECT", mine=0)])
-    out = handle(pilot(review, tmp_path, auto_next=False), review, tmp_path)
+    out = handle(pilot(review, tmp_path), review, tmp_path)
     assert (out.mine, out.correct, out.revealed) == ("A", "A", False)
     assert review.clicks == []
     assert AnswerSheet(tmp_path).get(16).result == "✓"
@@ -214,7 +217,7 @@ def test_correct_answer_needs_no_click(tmp_path):
 def test_long_answer_list_is_scrolled(tmp_path):
     # 7 options, only 4 fit; the right one (G) is below the fold
     review = Review([Page(n=7, view=4, mine=1, correct=6)])
-    out = handle(pilot(review, tmp_path, auto_next=False), review, tmp_path)
+    out = handle(pilot(review, tmp_path), review, tmp_path)
     assert out.correct == "G"
     assert review.page.scroll == 0  # scrolled back up afterwards
     assert review.scrolls and sum(review.scrolls) == 0
@@ -226,14 +229,14 @@ def test_unreadable_reveal_is_marked_not_guessed(tmp_path, monkeypatch):
     monkeypatch.setattr(cmod, "data_dir", lambda: tmp_path / "data")
     (tmp_path / "data").mkdir()
     review = Review([Page(mine=2, correct=2, reveal_works=True)])  # marks nothing new
-    out = handle(pilot(review, tmp_path, auto_next=False), review, tmp_path)
+    out = handle(pilot(review, tmp_path), review, tmp_path)
     assert out.correct == "?"
     assert list((tmp_path / "data" / "unread").glob("*.png"))  # kept for a look
 
 
 def test_no_show_answer_button(tmp_path):
     review = Review([Page()])
-    ap = pilot(review, tmp_path, auto_next=False)
+    ap = pilot(review, tmp_path)
     ap._ocr = lambda frame, regions: []
     out = handle(ap, review, tmp_path)
     assert out.correct == "" and "Show Answer" in out.note and review.clicks == []
@@ -242,35 +245,28 @@ def test_no_show_answer_button(tmp_path):
 def test_already_answered_is_not_clicked_again(tmp_path):
     AnswerSheet(tmp_path).record(16, result="✗", mine="C", correct="B")
     review = Review([Page()])
-    out = handle(pilot(review, tmp_path, auto_next=False), review, tmp_path)
+    out = handle(pilot(review, tmp_path), review, tmp_path)
     assert out.correct == "B" and review.clicks == []
 
 
-def test_moves_on_to_the_next_question(tmp_path):
-    review = Review([Page(q=16, mine=2, correct=0), Page(q=17)])
+def test_missing_hide_button_is_noted(tmp_path):
+    review = Review([Page(has_hide=False, mine=1, correct=3)])
     out = handle(pilot(review, tmp_path), review, tmp_path)
-    assert out.correct == "A" and out.advanced
-    assert review.page.q == 17
+    assert out.correct == "D" and not out.hidden and "Hide Answer" in out.note
+    assert len(review.clicks) == 1
 
 
-def test_correct_question_reveals_only_to_find_next(tmp_path):
-    review = Review([Page(q=5, status="CORRECT", mine=3), Page(q=6)])
-    out = handle(pilot(review, tmp_path), review, tmp_path)
-    assert out.advanced and review.page.q == 6
-    assert AnswerSheet(tmp_path).get(5).correct == "D"
-
-
-def test_stops_at_the_last_question(tmp_path):
-    review = Review([Page(q=35, total=35, mine=1, correct=2)])
-    out = handle(pilot(review, tmp_path), review, tmp_path)
-    assert out.correct == "C" and not out.advanced and out.note == "last question"
-
-
-def test_no_next_button_leaves_navigation_to_you(tmp_path):
-    review = Review([Page(has_next=False, mine=1, correct=3), Page(q=17)])
-    out = handle(pilot(review, tmp_path), review, tmp_path)
-    assert out.correct == "D" and not out.advanced and "no Next button" in out.note
-    assert review.page.q == 16
+def test_never_clicks_anything_but_show_and_hide(tmp_path):
+    review = Review([Page(q=5, status="CORRECT", mine=3), Page(q=6, mine=0, correct=1)])
+    ap = pilot(review, tmp_path)
+    handle(ap, review, tmp_path)
+    assert review.clicks == []  # a correct answer needs no clicking at all
+    review.i = 1
+    handle(ap, review, tmp_path)
+    x0, y0, x1, y1 = BUTTON
+    assert len(review.clicks) == 2
+    assert all(x0 <= x <= x1 and y0 <= y <= y1 for x, y in review.clicks)
+    assert review.page.q == 6  # never moves to another question
 
 
 def test_switching_off_stops_clicking(tmp_path):
@@ -294,7 +290,7 @@ def test_locked_sheet_waits_and_is_written_later(tmp_path, monkeypatch):
 
     monkeypatch.setattr(sh.os, "replace", replace)
     review = Review([Page(mine=2, correct=4)])
-    ap = pilot(review, tmp_path, auto_next=False)
+    ap = pilot(review, tmp_path)
     out = handle(ap, review, tmp_path)
     assert out.correct == "E" and "Close Answers.xlsx" in out.sheet_error
     assert not (tmp_path / sh.NAME).exists()
@@ -324,9 +320,9 @@ def test_sheet_has_question_numbers_and_keeps_your_notes(tmp_path):
 
 # ---- watcher: screenshot first, then the autopilot, once per question ------------------------
 
-def test_watcher_saves_then_answers_then_moves_on(tmp_path):
+def test_watcher_saves_then_answers_once_per_question(tmp_path):
     review = Review([Page(q=16, mine=2, correct=4), Page(q=17, status="CORRECT", mine=1),
-                     Page(q=18, mine=0, correct=3, has_next=False)])
+                     Page(q=18, mine=0, correct=3)])
     cfg = Config(save_folder=str(tmp_path), full_scan_interval_s=0.0, confirm_scans=2)
     ap = Autopilot(cfg, review, review, sleep=review.sleep, clock=review.clock)
     ap._ocr = review.ocr_items
@@ -335,9 +331,12 @@ def test_watcher_saves_then_answers_then_moves_on(tmp_path):
     w.grabber = review
     w.activate(tmp_path)
     saved = []
-    for _ in range(12):
-        saved += [e.path.name for e in w.tick()]
+    for i in range(3):  # you move to the next question; Phosphorous does the rest
+        review.i = i
+        for _ in range(4):
+            saved += [e.path.name for e in w.tick()]
     assert saved == ["Q16.png", "Q17.png", "Q18.png"]
     assert [(a.question, a.correct) for a in answers] == [(16, "E"), (17, "B"), (18, "D")]
+    assert len(review.clicks) == 4  # Show + Hide on the two wrong ones, nothing else
     sheet = AnswerSheet(tmp_path)
     assert [sheet.get(q).correct for q in (16, 17, 18)] == ["E", "B", "D"]

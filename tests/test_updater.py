@@ -1,4 +1,6 @@
 import hashlib
+import io
+import urllib.error
 import zipfile
 
 import pytest
@@ -61,8 +63,75 @@ def test_extract_finds_app_and_rejects_bad_archives(tmp_path):
 
 def test_offline_check_raises_connection_error(monkeypatch):
     def no_network(*a, **k):
-        raise OSError("Network is unreachable")
+        raise urllib.error.URLError(OSError("[Errno 11001] getaddrinfo failed"))
 
-    monkeypatch.setattr(updater.urllib.request, "urlopen", no_network)
-    with pytest.raises(ConnectionError):
+    monkeypatch.setattr(updater, "_open", no_network)
+    with pytest.raises(ConnectionError, match="no internet"):
         updater.check("psyduck-z/Phosphorous")
+
+
+class FakeResponse(io.BytesIO):
+    def __init__(self, data=b"", headers=None, url=""):
+        super().__init__(data)
+        self.headers, self.url = headers or {}, url
+
+    def geturl(self):
+        return self.url
+
+    def __enter__(self):
+        return self
+
+
+def test_api_limit_falls_back_to_the_release_page(monkeypatch):
+    calls = []
+
+    def fake_open(url, timeout, follow=True, accept="*/*"):
+        calls.append(url)
+        if "api.github.com" in url:  # shared school network: hourly limit used up
+            raise urllib.error.HTTPError(url, 403, "rate limit exceeded", {}, None)
+        if url.endswith("/releases/latest"):
+            assert not follow
+            raise urllib.error.HTTPError(url, 302, "Found", {
+                "Location": "https://github.com/o/r/releases/tag/v9.1.0"}, None)
+        if url.endswith(".sha256"):
+            return FakeResponse(b"ab12  Phosphorous-windows.zip\n")
+        raise AssertionError(url)
+
+    monkeypatch.setattr(updater, "_open", fake_open)
+    info = updater.check("o/r")
+    assert info.version == "9.1.0" and info.sha256 == "ab12"
+    assert info.url == "https://github.com/o/r/releases/download/v9.1.0/Phosphorous-windows.zip"
+
+
+def test_reasons_are_readable():
+    import ssl
+
+    assert "certificate" in updater.explain(urllib.error.URLError(ssl.SSLCertVerificationError(
+        1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")))
+    assert "limiting" in updater.explain(urllib.error.HTTPError("u", 403, "x", {}, None))
+    assert "firewall" in updater.explain(urllib.error.URLError(OSError("[WinError 10013] x")))
+    assert "in time" in updater.explain(urllib.error.URLError(TimeoutError("timed out")))
+
+
+def test_certificate_problem_tries_the_next_check(monkeypatch):
+    import ssl
+
+    tried = []
+
+    class Opener:
+        def __init__(self, name):
+            self.name = name
+
+        def open(self, req, timeout):
+            tried.append(self.name)
+            if self.name == "windows":
+                raise urllib.error.URLError(ssl.SSLCertVerificationError(1, "verify failed"))
+            return FakeResponse(b"ok")
+
+    ctxs = [("windows", "w"), ("python", "p"), ("certifi", "c")]
+    monkeypatch.setattr(updater, "_contexts", lambda: ctxs)
+    names = iter(n for n, _ in ctxs)
+    monkeypatch.setattr(updater.urllib.request, "HTTPSHandler", lambda context: None)
+    monkeypatch.setattr(updater.urllib.request, "build_opener", lambda *h: Opener(next(names)))
+    assert updater._open("https://x", 5).read() == b"ok"
+    assert tried == ["windows", "python"]

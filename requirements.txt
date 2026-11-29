@@ -6,3 +6,5 @@ pillow>=11.0
 numpy>=1.26
 pystray==0.19.5
 openpyxl>=3.1
+truststore>=0.10
+certifi>=2024.8

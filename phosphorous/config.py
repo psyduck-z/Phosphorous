@@ -53,9 +53,8 @@ class Config:
     toast_ms: int = 1600
     toast_corner: str = "left"         # bottom-"left" or bottom-"right" of the screen
     # After each saved question: write it in Answers.xlsx; for wrong ones click
-    # "Show Answer" and read the right option. Then click "Next" by itself.
+    # "Show Answer", read the right option, then "Hide Answer".
     record_answers: bool = True
-    auto_next: bool = True
     sheet_rows: int = 40               # question numbers written up front
     start_with_windows: bool = True
     check_for_updates: bool = True

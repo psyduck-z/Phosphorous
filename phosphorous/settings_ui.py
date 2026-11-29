@@ -601,12 +601,10 @@ class SettingsWindow:
     def _build_answers(self, parent) -> None:
         card = self._card(parent, "Answers")
         r = self._row(card, "Fill in Answers.xlsx",
-                      "Clicks Show Answer on wrong ones and writes down the right option")
+                      "On wrong ones it clicks Show Answer, notes the right option, "
+                      "then Hide Answer")
         self.record_answers = Switch(r, self.cfg.record_answers)
         self.record_answers.pack()
-        r = self._row(card, "Go to the next question", "Clicks Next after each one: hands-free")
-        self.auto_next = Switch(r, self.cfg.auto_next)
-        self.auto_next.pack()
 
     def _build_indicator(self, parent) -> None:
         card = self._card(parent, "Saved indicator")
@@ -677,8 +675,8 @@ class SettingsWindow:
         self.autoupdate.pack()
         status = tk.Frame(self._last_left, bg=CARD)  # "You have version x  ·  Check now"
         status.pack(anchor="w")
-        tk.Label(status, textvariable=self.update_text, bg=CARD, fg=MUTED, font=F_S).pack(
-            side="left")
+        tk.Label(status, textvariable=self.update_text, bg=CARD, fg=MUTED, font=F_S,
+                 justify="left", wraplength=px(230)).pack(side="left")
         links = tk.Frame(status, bg=CARD)
         links.pack(side="left", padx=(px(8), 0))
         self.check_btn = FlatButton(links, "Check now", self.app.check_updates_now, kind="link",
@@ -686,8 +684,7 @@ class SettingsWindow:
         self.install_btn = FlatButton(links, "Install", self.app.install_update, kind="primary",
                                       font=(FAMILY, 9, "bold"), padx=10, pady=1)
         for var in (self.autostart.var, self.autoupdate.var, self.folder, self.template,
-                    self.hk_watch.var, self.hk_cap.var, self.record_answers.var,
-                    self.auto_next.var):
+                    self.hk_watch.var, self.hk_cap.var, self.record_answers.var):
             var.trace_add("write", lambda *_: self._sync_dirty())
 
     # ---- popup preview: a screen corner with the blip where it will appear ----------
@@ -742,7 +739,6 @@ class SettingsWindow:
             "toast_opacity": round(float(self.opacity_s.var.get()), 2),
             "toast_corner": self.corner.get(),
             "record_answers": bool(self.record_answers.var.get()),
-            "auto_next": bool(self.auto_next.var.get()),
             "start_with_windows": bool(self.autostart.var.get()),
             "check_for_updates": bool(self.autoupdate.var.get()),
         }
@@ -814,7 +810,7 @@ class SettingsWindow:
             self.links.pack_forget()
             answers = " Answers go into Answers.xlsx." if self.cfg.record_answers else ""
             self.activity.configure(fg=MUTED, text=(
-                f"Watching. Open a question in the review; each one is saved once.{answers}"
+                f"Watching. Go through the review; each question is saved once.{answers}"
                 if watching else
                 f"Open the test review, then {describe(self.cfg.hotkey)}. "
                 f"Each question is saved once, by itself.{answers}"))
@@ -840,7 +836,8 @@ class SettingsWindow:
         elif st == "checking":
             text = "Checking…"
         elif st == "offline":
-            text = "Couldn't reach GitHub (offline?)"
+            why = getattr(self.app, "update_error", "")
+            text = f"Couldn't reach GitHub: {why}" if why else "Couldn't reach GitHub (offline?)"
         elif st == "current":
             text = f"You're up to date ({__version__})"
         else:

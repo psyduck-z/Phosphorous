@@ -1,7 +1,7 @@
 # End-to-end test on a real Windows desktop: shows sample pages full-size,
 # taps the real global shortcuts (Ctrl x3 = watch, Ctrl+Shift x3 = capture now),
-# checks the right files are saved, then lets the autopilot click through a
-# clickable review (Show Answer -> Next) and checks Answers.xlsx.
+# checks the right files are saved, then goes through a clickable review
+# (Show Answer <-> Hide Answer) question by question and checks Answers.xlsx.
 #   pwsh tools/ci_e2e.ps1 -Exe dist\Phosphorous\Phosphorous.exe
 param([Parameter(Mandatory)][string]$Exe)
 $ErrorActionPreference = "Stop"
@@ -30,7 +30,8 @@ function Tap-Keys([byte[]]$vks, [int]$times = 3) {
 function Toggle-Watching { Tap-Keys @(0x11) }          # Ctrl x3
 function Capture-Now { Tap-Keys @(0x11, 0x10) }        # Ctrl+Shift x3
 
-# A clickable review: page -> (Show Answer) -> page with the answer -> (Next) -> next page
+# A clickable review: the bottom-right button toggles Show Answer / Hide Answer.
+# Like you, the test moves to the next question itself (by writing "$state.goto").
 $reviewScript = Join-Path $env:RUNNER_TEMP "review.ps1"
 @'
 param($dir, $state)
@@ -50,11 +51,16 @@ function Show-Current {
 $script:p.Add_MouseClick({ param($s, $e)
   Add-Content "$state.log" "click $($e.X),$($e.Y) on $($script:pages[$script:i]) revealed=$($script:revealed)"
   if ($e.X -ge 845 -and $e.X -le 940 -and $e.Y -ge 577 -and $e.Y -le 620) {  # the bottom-right button
-    if (-not $script:revealed) { $script:revealed = $true }
-    elseif ($script:i -lt $script:pages.Count - 1) { $script:i++; $script:revealed = $false }
+    $script:revealed = -not $script:revealed
     Show-Current
   }
 })
+$t = New-Object Windows.Forms.Timer; $t.Interval = 300
+$t.Add_Tick({
+  $g = Get-Content "$state.goto" -ErrorAction SilentlyContinue
+  if ($g -and [int]$g -ne $script:i) { $script:i = [int]$g; $script:revealed = $false; Show-Current }
+})
+$t.Start()
 Show-Current
 [Windows.Forms.Application]::Run($f)
 '@ | Set-Content $reviewScript
@@ -126,20 +132,35 @@ try {
   if ($dups) { throw "duplicates made: $($dups -join ', ')" }
   Write-Host "No duplicates (restart watching + capture now on a saved question) OK"
 
-  # --- autopilot: screenshot, Show Answer, read the right option, Next, ... ------
+  # --- answers: screenshot, Show Answer, read the right option, Hide Answer ------
   Toggle-Watching; Start-Sleep 3                        # stop
   Stop-Process -Id $viewer.Id -Force; $viewer = $null
   $state = Join-Path $env:RUNNER_TEMP "review-state.txt"
+  Set-Content "$state.goto" "0"
   $viewer = Start-Process pwsh -ArgumentList @("-NoProfile", "-File", $reviewScript,
     (Join-Path $root "tests\fixtures\review"), $state) -PassThru
   Start-Sleep 4
   Toggle-Watching                                       # start
-  if (-not (Wait-File "Q35.png" 150)) {
-    if (Test-Path "$state.log") { Get-Content "$state.log" }
-    throw "autopilot did not get to Q35 (at $(Get-Content $state -ErrorAction SilentlyContinue))"
+  $n = 0
+  foreach ($q in 24, 31, 35) {
+    if ($n -gt 0) { Set-Content "$state.goto" "$n" }    # you go to the next question
+    $done = $false
+    for ($t = 0; $t -lt 60 -and -not $done; $t++) {
+      Start-Sleep 1
+      $done = (Select-String -Path $log -Pattern "autopilot: Q$q " -Quiet)
+    }
+    if (-not $done) {
+      if (Test-Path "$state.log") { Get-Content "$state.log" }
+      throw "Q$q was not handled (screen: $(Get-Content $state -ErrorAction SilentlyContinue))"
+    }
+    Start-Sleep 2
+    $shown = Get-Content $state
+    if ($shown -like "*a") { throw "Q$q left with the answer showing (Hide Answer not clicked)" }
+    $n++
   }
-  Start-Sleep 6
   Get-Content "$state.log"
+  $clicks = (Get-Content "$state.log").Count
+  if ($clicks -ne 4) { throw "expected 4 clicks (Show + Hide on 2 wrong answers), got $clicks" }
   $files = (Get-ChildItem $out -Filter *.png).Name
   Write-Host "Saved: $($files -join ', ')"
   foreach ($q in "Q24.png", "Q31.png", "Q35.png") { if ($files -notcontains $q) { throw "missing $q" } }
@@ -154,7 +175,7 @@ assert all(rows.get(q) == w for q, w in want.items())
 assert list(range(1, 41)) == [q for q in rows if isinstance(q, int)][:40]
 "@ (Join-Path $out "Answers.xlsx")
   if ($LASTEXITCODE -ne 0) { throw "Answers.xlsx is wrong" }
-  Write-Host "Autopilot (Show Answer -> Answers.xlsx -> Next) OK"
+  Write-Host "Answers (Show Answer -> read -> Hide Answer -> Answers.xlsx) OK"
   Write-Host "E2E PASSED"
 }
 finally {

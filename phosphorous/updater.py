@@ -1,10 +1,16 @@
 """Self-update from GitHub Releases.
 
 * ``check()`` asks the GitHub API for the newest release (no account needed,
-  the repo is public). Any network problem just means "no update" - the app
-  keeps working fully offline.
+  the repo is public). If the API can't be used (blocked on the network, or
+  its hourly limit is used up on a shared school/office connection) it falls
+  back to the plain release page. Any network problem just means "no update" -
+  the app keeps working fully offline.
+* Secure connections are checked by Windows itself (``truststore``), like a
+  browser does, so a PC whose certificate list Python can't read, or a network
+  that inspects HTTPS with its own certificate, still works.
 * ``download()`` fetches Phosphorous-windows.zip and verifies its SHA-256
-  against the digest GitHub publishes for the asset.
+  against the digest GitHub publishes for the asset (or the ``.sha256`` file
+  next to it on the release).
 * ``apply()`` unpacks it and hands over to a small PowerShell helper that waits
   for Phosphorous to exit, swaps in the new files (rolling back if anything
   fails), and starts the new version. Only Phosphorous' own files are touched.
@@ -17,10 +23,12 @@ import json
 import logging
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import zipfile
 from dataclasses import dataclass
@@ -33,6 +41,8 @@ log = logging.getLogger(__name__)
 
 ASSET_NAME = "Phosphorous-windows.zip"
 API = "https://api.github.com/repos/{repo}/releases/latest"
+LATEST_PAGE = "https://github.com/{repo}/releases/latest"
+DOWNLOAD = "https://github.com/{repo}/releases/download/{tag}/{name}"
 UA = f"Phosphorous-updater/{__version__}"
 
 
@@ -76,21 +86,122 @@ def pick_update(release: dict, current: str = __version__) -> UpdateInfo | None:
     return None
 
 
-def check(repo: str, timeout: float = 6.0) -> UpdateInfo | None:
+# ---- network ------------------------------------------------------------------------
+
+def _contexts() -> list[tuple[str, ssl.SSLContext]]:
+    """Ways to check GitHub's certificate, best first."""
+    out = []
+    try:
+        import truststore  # Windows' own certificate check (what browsers use)
+
+        out.append(("windows", truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)))
+    except Exception as e:
+        log.debug("truststore unavailable: %s", e)
+    out.append(("python", ssl.create_default_context()))
+    try:
+        import certifi
+
+        out.append(("certifi", ssl.create_default_context(cafile=certifi.where())))
+    except Exception:
+        pass
+    return out
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+def _open(url: str, timeout: float, follow: bool = True, accept: str = "*/*"):
+    """urlopen that tries each certificate check in turn (only on certificate errors)."""
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": accept})
+    last: Exception | None = None
+    for name, ctx in _contexts():
+        handlers = [urllib.request.HTTPSHandler(context=ctx)]
+        if not follow:
+            handlers.append(_NoRedirect())
+        try:
+            return urllib.request.build_opener(*handlers).open(req, timeout=timeout)
+        except urllib.error.HTTPError:
+            raise
+        except Exception as e:
+            reason = getattr(e, "reason", e)
+            if isinstance(reason, ssl.SSLError) or isinstance(e, ssl.SSLError):
+                log.info("Certificate check '%s' failed for %s: %s", name, url, reason)
+                last = e
+                continue
+            raise
+    raise last or OSError("no way to make a secure connection")
+
+
+def explain(e: BaseException) -> str:
+    """Short human reason for a failed check (shown in Settings)."""
+    reason = getattr(e, "reason", e)
+    if isinstance(e, urllib.error.HTTPError):
+        if e.code in (403, 429):
+            return "GitHub is limiting requests from this network, try again later"
+        return f"GitHub answered {e.code}"
+    if isinstance(reason, ssl.SSLError) or "CERTIFICATE" in str(reason).upper():
+        return "the secure connection was blocked (certificate problem)"
+    text = str(reason).lower()
+    if "timed out" in text or isinstance(reason, TimeoutError):
+        return "no answer in time (slow or blocked network)"
+    if "getaddrinfo" in text or "name or service" in text or "11001" in text:
+        return "no internet (couldn't look up github.com)"
+    if "10013" in text or "forbidden by its access" in text:
+        return "blocked by a firewall"
+    return str(reason)[:120]
+
+
+def _check_api(repo: str, timeout: float) -> UpdateInfo | None:
+    with _open(API.format(repo=repo), timeout, accept="application/vnd.github+json") as r:
+        release = json.load(r)
+    log.info("Update check (API): latest %s, running %s", release.get("tag_name"), __version__)
+    return pick_update(release)
+
+
+def _check_page(repo: str, timeout: float) -> UpdateInfo | None:
+    """Without the API: the release page redirects to .../releases/tag/vX.Y.Z."""
+    url = LATEST_PAGE.format(repo=repo)
+    try:
+        with _open(url, timeout, follow=False) as r:
+            location = r.headers.get("Location") or r.geturl()
+    except urllib.error.HTTPError as e:
+        if e.code not in (301, 302, 303, 307, 308):
+            raise
+        location = e.headers.get("Location", "")
+    m = re.search(r"/releases/tag/([^/?#]+)", location or "")
+    if not m:
+        raise ConnectionError(f"unexpected answer from {url}")
+    tag = urllib.request.unquote(m.group(1))
+    log.info("Update check (page): latest %s, running %s", tag, __version__)
+    if not is_newer(tag):
+        return None
+    sha = None
+    try:
+        with _open(DOWNLOAD.format(repo=repo, tag=tag, name=ASSET_NAME + ".sha256"), timeout) as r:
+            sha = r.read(200).decode("ascii", "replace").split()[0]
+    except Exception as e:
+        log.info("No checksum file for %s: %s", tag, e)
+    return UpdateInfo(version=tag.lstrip("v"),
+                      url=DOWNLOAD.format(repo=repo, tag=tag, name=ASSET_NAME), size=0,
+                      sha256=sha, notes="", page=f"https://github.com/{repo}/releases/tag/{tag}")
+
+
+def check(repo: str, timeout: float = 15.0, routes: tuple[str, ...] = ("api", "page")
+          ) -> UpdateInfo | None:
     """Newest release if newer than this build, else None.
 
-    Raises ConnectionError when GitHub can't be reached (e.g. offline)."""
-    req = urllib.request.Request(API.format(repo=repo), headers={
-        "User-Agent": UA, "Accept": "application/vnd.github+json"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            release = json.load(r)
-    except Exception as e:  # offline, DNS, rate limit, ... - never an error for the user
-        log.info("Update check skipped: %s", e)
-        raise ConnectionError(str(e)) from e
-    info = pick_update(release)
-    log.info("Update check: latest %s, running %s", release.get("tag_name"), __version__)
-    return info
+    Raises ConnectionError (with a readable reason) when GitHub can't be reached."""
+    errors = []
+    for route in routes:
+        try:
+            return (_check_api if route == "api" else _check_page)(repo, timeout)
+        except Exception as e:
+            log.info("Update check via %s failed: %s", route, e)
+            errors.append(e)
+    raise ConnectionError(explain(errors[0]) if errors else "no route") from (
+        errors[-1] if errors else None)
 
 
 def download(info: UpdateInfo, dest_dir: Path,
@@ -98,8 +209,7 @@ def download(info: UpdateInfo, dest_dir: Path,
     dest_dir.mkdir(parents=True, exist_ok=True)
     path = dest_dir / ASSET_NAME
     h = hashlib.sha256()
-    req = urllib.request.Request(info.url, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=30) as r, open(path, "wb") as f:
+    with _open(info.url, timeout=60) as r, open(path, "wb") as f:
         total = info.size or int(r.headers.get("Content-Length") or 0)
         done = 0
         while chunk := r.read(1 << 16):

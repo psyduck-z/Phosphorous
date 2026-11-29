@@ -22,6 +22,10 @@ def data_dir() -> Path:
     return d
 
 
+OLD_TOAST = (18, 0.35, 1100)
+NEW_TOAST = (30, 0.7, 1600)
+
+
 @dataclass
 class Config:
     save_folder: str = ""
@@ -41,14 +45,14 @@ class Config:
     confirm_scans: int = 2             # identical reads needed before saving
     min_confidence: float = 0.5
     ocr_max_side: int = 2048
-    toast_size: int = 18               # logical px (scaled for DPI)
-    toast_opacity: float = 0.35
-    toast_ms: int = 1100
+    toast_size: int = 30               # logical px (scaled for DPI)
+    toast_opacity: float = 0.7
+    toast_ms: int = 1600
     start_with_windows: bool = True
     check_for_updates: bool = True
     update_repo: str = "psyduck-z/Phosphorous"
     last_update_check: float = 0.0
-    version: int = 2  # settings format; bumped when a default must be re-applied
+    version: int = 3  # settings format; bumped when a default must be re-applied
 
     @classmethod
     def path(cls) -> Path:
@@ -65,10 +69,14 @@ class Config:
                 for k, v in raw.items():
                     if k in known:
                         setattr(cfg, k, v)
-                if raw.get("version", 1) < 2:
+                ver = raw.get("version", 1)
+                if ver < 2:
                     # v1 wrote start_with_windows=false before the user chose
                     cfg.start_with_windows = True
-                cfg.version = 2
+                if ver < 3 and (cfg.toast_size, cfg.toast_opacity, cfg.toast_ms) == OLD_TOAST:
+                    # the first popup was too faint to notice; only replaced if never changed
+                    cfg.toast_size, cfg.toast_opacity, cfg.toast_ms = NEW_TOAST
+                cfg.version = 3
             except Exception:
                 log.exception("Could not read %s, using defaults", p)
         cfg.save()  # writes any new defaults so they are discoverable

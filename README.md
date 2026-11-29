@@ -9,7 +9,7 @@ question number (`Q16.png`, `Q20.png`, ...). The page must show:
 * the result tag **`My Answer : CORRECT`** / **`My Answer : INCORRECT`**
 * the header **`Question 16 of 35`** (cross-checked against `Review Sequence 16`)
 
-Each save is confirmed by a tiny, silent, semi-transparent blip of the logo in
+Each save is confirmed by a small, silent, semi-transparent blip of the logo in
 the bottom-right corner. It makes no sound, shows no Windows notification,
 doesn't take focus, and is left out of the screenshots themselves.
 
@@ -92,7 +92,7 @@ are only there:
 | `if_exists` | `number` | `number`, `overwrite`, or `skip` |
 | `statuses` | `["CORRECT","INCORRECT"]` | which tags trigger a capture |
 | `capture` | `monitor` | `monitor` = screen the question is on, `all` = every monitor |
-| `toast_size` / `toast_opacity` / `toast_ms` | `18` / `0.35` / `1100` | the popup |
+| `toast_size` / `toast_opacity` / `toast_ms` | `30` / `0.7` / `1600` | the popup (also in Settings) |
 | `scan_interval_s` | `0.6` | how often the screen is checked |
 
 Log file: `%APPDATA%\Phosphorous\phosphorous.log`.

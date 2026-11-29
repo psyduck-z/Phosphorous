@@ -321,3 +321,19 @@ def test_hotkey_errors_are_collected():
     h = HotkeyListener([], on_error=seen.append)
     h.on_error("Ctrl+F2 is already used by another program")
     assert h.errors == seen == ["Ctrl+F2 is already used by another program"]
+
+
+def test_faint_popup_defaults_are_upgraded_once(tmp_path, monkeypatch):
+    import json
+
+    import phosphorous.config as cmod
+
+    monkeypatch.setattr(cmod, "data_dir", lambda: tmp_path)
+    (tmp_path / "config.json").write_text(json.dumps(
+        {"version": 2, "toast_size": 18, "toast_opacity": 0.35, "toast_ms": 1100}))
+    c = cmod.Config.load()
+    assert (c.toast_size, c.toast_opacity, c.toast_ms) == cmod.NEW_TOAST and c.version == 3
+    # a size the user picked themselves is kept
+    (tmp_path / "config.json").write_text(json.dumps(
+        {"version": 2, "toast_size": 22, "toast_opacity": 0.35, "toast_ms": 1100}))
+    assert cmod.Config.load().toast_size == 22

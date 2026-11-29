@@ -76,8 +76,18 @@ $i = [Drawing.Image]::FromFile($img); $f.ClientSize = $i.Size
 $p = New-Object Windows.Forms.PictureBox; $p.Image = $i; $p.Dock = 'Fill'; $f.Controls.Add($p)
 [Windows.Forms.Application]::Run($f)
 '@ | Set-Content $viewerScript
+function Wait-Window($proc) {
+  # the viewer is a fresh pwsh + WinForms: on a busy runner it can take a while to appear
+  for ($t = 0; $t -lt 60; $t++) {
+    $proc.Refresh()
+    if ($proc.MainWindowHandle -ne 0) { Start-Sleep 1; return $proc }
+    Start-Sleep -Milliseconds 500
+  }
+  throw "viewer window never appeared"
+}
 function Show-Page($name) {
-  Start-Process pwsh -ArgumentList @("-NoProfile", "-File", $viewerScript, (Join-Path $root "tests\fixtures\pages\$name")) -PassThru
+  $proc = Start-Process pwsh -ArgumentList @("-NoProfile", "-File", $viewerScript, (Join-Path $root "tests\fixtures\pages\$name")) -PassThru
+  Wait-Window $proc
 }
 function Wait-File($name, $seconds) {
   for ($t = 0; $t -lt $seconds; $t++) {
@@ -139,7 +149,7 @@ try {
   Set-Content "$state.goto" "0"
   $viewer = Start-Process pwsh -ArgumentList @("-NoProfile", "-File", $reviewScript,
     (Join-Path $root "tests\fixtures\review"), $state) -PassThru
-  Start-Sleep 4
+  $viewer = Wait-Window $viewer
   Toggle-Watching                                       # start
   $n = 0
   foreach ($q in 24, 31, 35) {

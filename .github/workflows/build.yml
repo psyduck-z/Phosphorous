@@ -147,6 +147,6 @@ jobs:
           gh release view "v$ver" *> $null
           if ($LASTEXITCODE -eq 0) { Write-Host "v$ver already released - nothing to publish"; exit 0 }
           $sha = (Get-FileHash Phosphorous-windows.zip -Algorithm SHA256).Hash.ToLower()
-          Set-Content -NoNewline Phosphorous-windows.zip.sha256 "$sha  Phosphorous-windows.zip`n"
+          [IO.File]::WriteAllText("$PWD\Phosphorous-windows.zip.sha256", "$sha  Phosphorous-windows.zip`n")
           gh release create "v$ver" dist\Phosphorous-Setup.exe Phosphorous-windows.zip Phosphorous-windows.zip.sha256 --target $env:GITHUB_SHA `
             --title "Phosphorous $ver" --generate-notes --latest

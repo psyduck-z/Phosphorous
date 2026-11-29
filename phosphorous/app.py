@@ -73,7 +73,7 @@ class App:
 
         self._Toast = Toast
         self.toast = Toast(self.root, self.logo, self.cfg.toast_size, self.cfg.toast_opacity,
-                           self.cfg.toast_ms)
+                           self.cfg.toast_ms, self.cfg.toast_corner)
         self._preview = None
         self.detector = Detector(self.cfg.ocr_max_side, set(self.cfg.statuses),
                                  self.cfg.min_confidence)
@@ -81,8 +81,14 @@ class App:
         from .capture import ScreenGrabber
 
         save_error = lambda m: self.q.put(("save_error", m))  # noqa: E731
+        from .autopilot import Autopilot
+
+        self.autopilot = Autopilot(self.cfg, self.detector, winutil.Mouse())
         self.watcher = Watcher(self.cfg, self.detector, ScreenGrabber,
-                               on_saved=lambda e: self.q.put(("saved", e)), on_error=save_error)
+                               on_saved=lambda e: self.q.put(("saved", e)), on_error=save_error,
+                               autopilot=self.autopilot,
+                               on_answer=lambda o: self.q.put(("answer", o)),
+                               on_sheet=lambda m: self.q.put(("sheet", m)))
         self.manual = ManualCapturer(self.cfg, self.detector, ScreenGrabber,
                                      on_done=lambda r: self.q.put(("saved", r)),
                                      on_question_saved=self.watcher.mark_saved,
@@ -94,6 +100,9 @@ class App:
         self.update_progress = 0.0
         self.hotkey_problem = ""
         self.save_problem = ""
+        self.sheet_problem = ""
+        self.answer_count = 0  # answers written to Answers.xlsx since the app started
+        self.last_answer = None  # autopilot.Outcome
         self.session_count = 0  # screenshots saved since the app started (Settings shows it)
         self.last_saved: Path | None = None
         self.last_saved_at = 0.0
@@ -103,7 +112,7 @@ class App:
 
     @property
     def problem(self) -> str:
-        return self.hotkey_problem or self.save_problem
+        return self.hotkey_problem or self.save_problem or self.sheet_problem
 
     def _make_hotkeys(self) -> HotkeyListener:
         return HotkeyListener(
@@ -262,13 +271,14 @@ class App:
         self.settings_win = SettingsWindow(self, self.root, self.logo, self.apply_settings)
         log.info("Settings window shown")
 
-    def preview_toast(self, size: int, opacity: float) -> None:
+    def preview_toast(self, size: int, opacity: float, corner: str | None = None) -> None:
         if self._preview is not None:
             try:
                 self._preview.win.destroy()
             except tk.TclError:
                 pass
-        self._preview = self._Toast(self.root, self.logo, size, opacity, self.cfg.toast_ms)
+        self._preview = self._Toast(self.root, self.logo, size, opacity, self.cfg.toast_ms,
+                                    corner or self.cfg.toast_corner)
         self._preview.show("saved")
 
     def apply_settings(self, changes: dict) -> None:
@@ -294,7 +304,9 @@ class App:
         if (self.cfg.toast_size, self.cfg.toast_opacity) != (old["toast_size"], old["toast_opacity"]):
             self.toast.win.destroy()
             self.toast = self._Toast(self.root, self.logo, self.cfg.toast_size,
-                                     self.cfg.toast_opacity, self.cfg.toast_ms)
+                                     self.cfg.toast_opacity, self.cfg.toast_ms,
+                                     self.cfg.toast_corner)
+        self.toast.corner = self.cfg.toast_corner
         if self.cfg.start_with_windows != old["start_with_windows"]:
             self.sync_autostart(user_choice=True)
         log.info("Settings saved")
@@ -400,6 +412,18 @@ class App:
             self.last_saved, self.last_saved_at = payload.path, time.time()
             self.save_problem = ""
             self._refresh_tray()
+        elif kind == "answer":
+            if payload.correct:
+                self.answer_count += 1
+            self.last_answer = payload
+            if payload.sheet_error != self.sheet_problem:
+                self.sheet_problem = payload.sheet_error
+                if payload.sheet_error:
+                    self._fail_toast()
+            self._refresh_tray()
+        elif kind == "sheet":  # answers that waited for Excel were written (or still can't be)
+            self.sheet_problem = payload
+            self._refresh_tray()
         elif kind == "save_error":
             self.save_problem = payload
             self._fail_toast()
@@ -487,7 +511,9 @@ class App:
 
 
 def _keys(spec: str) -> str:
-    return "+".join(p.capitalize() if len(p) > 2 else p.upper() for p in spec.split("+"))
+    from .hotkey import pretty
+
+    return pretty(spec)
 
 
 def _open(path: str) -> None:
@@ -531,9 +557,20 @@ def selftest(images: list[str]) -> int:
     print(f"Screen grab OK {frame.shape}")
     g.close()
 
-    from .hotkey import parse_hotkey
+    from .hotkey import parse_spec
 
-    print("Hotkey parse OK", parse_hotkey(Config().hotkey), parse_hotkey(Config().capture_hotkey))
+    print("Hotkey parse OK", parse_spec(Config().hotkey), parse_spec(Config().capture_hotkey))
+    from .options import find_options, selected
+
+    for p in images:  # the autopilot must find the 5 answer buttons and the picked one
+        img = np.asarray(Image.open(p).convert("RGB"))
+        opts = find_options(img)
+        good = len(opts) == 5 and selected(img, opts) is not None
+        ok &= good
+        print(f"{'PASS' if good else 'FAIL'} options {p}: {len(opts)} found, picked {selected(img, opts)}")
+    import openpyxl  # noqa: F401 - Answers.xlsx support is bundled
+
+    print("openpyxl OK")
     for p in images:  # manual mode must read the number without needing the tag
         d = det.detect(np.asarray(Image.open(p).convert("RGB")), require_tag=False)
         good = d is not None and f"Q{d.question}" == Path(p).stem

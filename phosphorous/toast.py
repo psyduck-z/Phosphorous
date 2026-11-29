@@ -1,4 +1,4 @@
-"""The tiny, silent, see-through logo blip in the bottom-right corner.
+"""The tiny, silent, see-through logo blip in a bottom corner of the screen.
 
 No sound, no Windows notification, no focus steal. The window is created once,
 kept at opacity 0, click-through and excluded from screen capture, and just
@@ -33,8 +33,9 @@ def _prepare(img: Image.Image, size: int) -> Image.Image:
 
 class Toast:
     def __init__(self, root: tk.Tk, logo: Image.Image, size: int, opacity: float,
-                 duration_ms: int):
+                 duration_ms: int, corner: str = "left"):
         self.root = root
+        self.corner = corner
         self.opacity = max(0.05, min(1.0, opacity))
         self.duration_ms = duration_ms
         self.size = max(8, int(round(size * winutil.system_dpi_scale())))
@@ -73,10 +74,11 @@ class Toast:
     def _place(self) -> None:
         area = winutil.work_area()
         if area:
-            _, _, right, bottom = area
+            left, _, right, bottom = area
         else:
-            right, bottom = self.root.winfo_screenwidth(), self.root.winfo_screenheight() - 48
-        x = right - self.size - self.margin
+            left, right = 0, self.root.winfo_screenwidth()
+            bottom = self.root.winfo_screenheight() - 48
+        x = (left + self.margin) if self.corner == "left" else (right - self.size - self.margin)
         y = bottom - self.size - self.margin
         self.win.geometry(f"{self.size}x{self.size}+{x}+{y}")
         if self.hwnd:

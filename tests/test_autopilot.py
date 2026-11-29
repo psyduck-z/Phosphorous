@@ -1,0 +1,343 @@
+"""Autopilot against a simulated review page.
+
+The page is drawn like the real one (grey radio discs with a darker rim, a
+blue dot on the picked answer, a "Show Answer" button bottom-right) and
+reacts to clicks and the mouse wheel. Only OCR is faked: it reports the
+buttons that are drawn.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image, ImageDraw
+
+from phosphorous import options as op
+from phosphorous.autopilot import Autopilot
+from phosphorous.config import Config
+from phosphorous.detector import Detection, OcrItem
+from phosphorous.sheet import AnswerSheet
+from phosphorous.watcher import Watcher
+
+W, H = 1000, 650
+PANE_TOP = 110
+GAP = 40
+BUTTON = (880, 596, 985, 640)
+BLUE = (66, 144, 222)
+FAINT = (170, 200, 240)
+
+
+def radio(d: ImageDraw.ImageDraw, cx: int, cy: int, r: int = 14, dot=None) -> None:
+    d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(221, 221, 221), outline=(170, 170, 170),
+              width=2)
+    if dot:
+        k = r // 2
+        d.ellipse([cx - k, cy - k, cx + k, cy + k], fill=dot)
+
+
+class Page:
+    """One question of the review, as the browser would show it."""
+
+    def __init__(self, q=16, total=35, status="INCORRECT", n=5, mine=2, correct=1, view=None,
+                 keep_mine=True, mark=FAINT, has_next=True, reveal_works=True):
+        self.q, self.total, self.status = q, total, status
+        self.n, self.mine, self.correct = n, mine, correct
+        self.view = view or n  # options visible without scrolling
+        self.keep_mine, self.mark = keep_mine, mark
+        self.has_next, self.reveal_works = has_next, reveal_works
+        self.revealed = False
+        self.scroll = 0
+
+    @property
+    def max_scroll(self) -> int:
+        return max(0, (self.n - self.view) * GAP)
+
+    def render(self) -> np.ndarray:
+        img = Image.new("RGB", (W, H), (255, 255, 255))
+        d = ImageDraw.Draw(img)
+        d.rectangle([0, 0, W, 46], fill=(36, 116, 186))
+        d.text((420, 15), f"Question {self.q} of {self.total}", fill=(255, 255, 255))
+        if self.revealed:
+            d.text((60, 60), "Correct Answer", fill=(20, 20, 20))
+        else:
+            d.text((60, 60), f"My Answer : {self.status}", fill=(200, 30, 30))
+        # the answer list scrolls inside its pane
+        pane_h = self.view * GAP + 10
+        tall = Image.new("RGB", (460, self.n * GAP + 20), (255, 255, 255))
+        td = ImageDraw.Draw(tall)
+        for i in range(self.n):
+            cy = 20 + i * GAP
+            dot = None
+            if i == self.mine and (not self.revealed or self.keep_mine):
+                dot = BLUE
+            if self.revealed and i == self.correct:
+                dot = self.mark
+            radio(td, 22, cy, dot=dot)
+            td.text((56, cy - 6), f"Option {i + 1}: {(i * 37 + 11) % 97} widgets", fill=(0, 0, 0))
+        img.paste(tall.crop((0, self.scroll, 460, self.scroll + pane_h)), (520, PANE_TOP))
+        d.rectangle(BUTTON, fill=(250, 250, 250), outline=(210, 210, 210))
+        d.text((BUTTON[0] + 12, BUTTON[1] + 16), self.button() or "", fill=(0, 0, 0))
+        return np.asarray(img)
+
+    def button(self) -> str | None:
+        if not self.revealed:
+            return "Show Answer"
+        return "Next" if self.has_next else "Hide Answer"
+
+
+class Review:
+    """The CBT window: a run of pages, a mouse, a screen and OCR that read it."""
+
+    def __init__(self, pages: list[Page]):
+        self.pages = pages
+        self.i = 0
+        self.clicks: list[tuple[int, int]] = []
+        self.scrolls: list[int] = []
+        self.t = 0.0
+
+    @property
+    def page(self) -> Page:
+        return self.pages[self.i]
+
+    # mouse
+    def click(self, x, y):
+        self.clicks.append((x, y))
+        x0, y0, x1, y1 = BUTTON
+        if not (x0 <= x <= x1 and y0 <= y <= y1):
+            return
+        p = self.page
+        if not p.revealed:
+            p.revealed = p.reveal_works
+        elif p.has_next and self.i + 1 < len(self.pages):
+            self.i += 1
+
+    def scroll(self, x, y, notches):
+        self.scrolls.append(notches)
+        p = self.page
+        if 520 <= x <= 980 and PANE_TOP <= y <= PANE_TOP + p.view * GAP:
+            p.scroll = min(p.max_scroll, max(0, p.scroll - notches * 25))
+
+    # screen
+    def monitors(self):
+        return [{"left": 0, "top": 0, "width": W, "height": H}]
+
+    def grab(self, mon):
+        return self.page.render()
+
+    # OCR / detection
+    def ocr_items(self, frame, regions):
+        items = []
+        label = self.page.button()
+        if label:
+            for x0, y0, x1, y1 in regions:
+                if y0 <= BUTTON[1] and BUTTON[3] <= y1:
+                    items.append(OcrItem(label, 0.95, (BUTTON[0] + 10, BUTTON[1] + 12,
+                                                       BUTTON[0] + 90, BUTTON[1] + 30)))
+        return items
+
+    def detect(self, img, regions=None, require_tag=True):
+        p = self.page
+        if p.revealed and require_tag:
+            return None  # the tag became "Correct Answer"
+        return self.detection()
+
+    def detection(self) -> Detection:
+        p = self.page
+        return Detection(p.q, p.total, p.status, 0.9, (60, 60, 200, 74), (420, 15, 560, 30))
+
+    def ocr(self, img):
+        return []
+
+    def warm_up(self):
+        pass
+
+    def sleep(self, s):
+        self.t += s
+
+    def clock(self):
+        return self.t
+
+
+def pilot(review: Review, tmp_path: Path, **cfg) -> Autopilot:
+    c = Config(save_folder=str(tmp_path), **cfg)
+    ap = Autopilot(c, review, review, sleep=review.sleep, clock=review.clock)
+    ap._ocr = review.ocr_items
+    return ap
+
+
+def handle(ap: Autopilot, review: Review, tmp_path: Path):
+    mon = review.monitors()[0]
+    return ap.handle(review, mon, review.grab(mon), review.detection(), tmp_path)
+
+
+# ---- reading the page ------------------------------------------------------------------
+
+def test_finds_options_and_the_picked_one():
+    for mine in range(5):
+        img = Page(mine=mine).render()
+        opts = op.find_options(img)
+        assert len(opts) == 5
+        assert op.selected(img, opts) == mine
+
+
+def test_pick_correct_rules():
+    # picked answer stays blue, the right one turns faint blue
+    assert op.pick_correct([0, 0.4, 0, 0.1], mine=1, before=[0, 0.4, 0, 0]) == 3
+    # nothing changed: can't tell
+    assert op.pick_correct([0, 0.4, 0, 0], mine=1, before=[0, 0.4, 0, 0]) is None
+    # two new marks: don't guess
+    assert op.pick_correct([0.3, 0, 0.3], mine=None, before=[0, 0, 0]) is None
+
+
+# ---- whole flow ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("keep_mine,mark", [(True, FAINT), (False, BLUE), (True, BLUE)])
+def test_wrong_answer_is_revealed_and_written(tmp_path, keep_mine, mark):
+    review = Review([Page(mine=2, correct=4, keep_mine=keep_mine, mark=mark)])
+    out = handle(pilot(review, tmp_path, auto_next=False), review, tmp_path)
+    assert (out.mine, out.correct, out.revealed) == ("C", "E", True)
+    row = AnswerSheet(tmp_path).get(16)
+    assert (row.result, row.mine, row.correct) == ("✗", "C", "E")
+    assert len(review.clicks) == 1  # just "Show Answer"
+
+
+def test_correct_answer_needs_no_click(tmp_path):
+    review = Review([Page(status="CORRECT", mine=0)])
+    out = handle(pilot(review, tmp_path, auto_next=False), review, tmp_path)
+    assert (out.mine, out.correct, out.revealed) == ("A", "A", False)
+    assert review.clicks == []
+    assert AnswerSheet(tmp_path).get(16).result == "✓"
+
+
+def test_long_answer_list_is_scrolled(tmp_path):
+    # 7 options, only 4 fit; the right one (G) is below the fold
+    review = Review([Page(n=7, view=4, mine=1, correct=6)])
+    out = handle(pilot(review, tmp_path, auto_next=False), review, tmp_path)
+    assert out.correct == "G"
+    assert review.page.scroll == 0  # scrolled back up afterwards
+    assert review.scrolls and sum(review.scrolls) == 0
+
+
+def test_unreadable_reveal_is_marked_not_guessed(tmp_path, monkeypatch):
+    import phosphorous.config as cmod
+
+    monkeypatch.setattr(cmod, "data_dir", lambda: tmp_path / "data")
+    (tmp_path / "data").mkdir()
+    review = Review([Page(mine=2, correct=2, reveal_works=True)])  # marks nothing new
+    out = handle(pilot(review, tmp_path, auto_next=False), review, tmp_path)
+    assert out.correct == "?"
+    assert list((tmp_path / "data" / "unread").glob("*.png"))  # kept for a look
+
+
+def test_no_show_answer_button(tmp_path):
+    review = Review([Page()])
+    ap = pilot(review, tmp_path, auto_next=False)
+    ap._ocr = lambda frame, regions: []
+    out = handle(ap, review, tmp_path)
+    assert out.correct == "" and "Show Answer" in out.note and review.clicks == []
+
+
+def test_already_answered_is_not_clicked_again(tmp_path):
+    AnswerSheet(tmp_path).record(16, result="✗", mine="C", correct="B")
+    review = Review([Page()])
+    out = handle(pilot(review, tmp_path, auto_next=False), review, tmp_path)
+    assert out.correct == "B" and review.clicks == []
+
+
+def test_moves_on_to_the_next_question(tmp_path):
+    review = Review([Page(q=16, mine=2, correct=0), Page(q=17)])
+    out = handle(pilot(review, tmp_path), review, tmp_path)
+    assert out.correct == "A" and out.advanced
+    assert review.page.q == 17
+
+
+def test_correct_question_reveals_only_to_find_next(tmp_path):
+    review = Review([Page(q=5, status="CORRECT", mine=3), Page(q=6)])
+    out = handle(pilot(review, tmp_path), review, tmp_path)
+    assert out.advanced and review.page.q == 6
+    assert AnswerSheet(tmp_path).get(5).correct == "D"
+
+
+def test_stops_at_the_last_question(tmp_path):
+    review = Review([Page(q=35, total=35, mine=1, correct=2)])
+    out = handle(pilot(review, tmp_path), review, tmp_path)
+    assert out.correct == "C" and not out.advanced and out.note == "last question"
+
+
+def test_no_next_button_leaves_navigation_to_you(tmp_path):
+    review = Review([Page(has_next=False, mine=1, correct=3), Page(q=17)])
+    out = handle(pilot(review, tmp_path), review, tmp_path)
+    assert out.correct == "D" and not out.advanced and "no Next button" in out.note
+    assert review.page.q == 16
+
+
+def test_switching_off_stops_clicking(tmp_path):
+    review = Review([Page()])
+    ap = pilot(review, tmp_path)
+    ap.alive = lambda: False
+    handle(ap, review, tmp_path)
+    assert review.clicks == []
+
+
+def test_locked_sheet_waits_and_is_written_later(tmp_path, monkeypatch):
+    import phosphorous.sheet as sh
+
+    real = sh.os.replace
+    locked = {"on": True}
+
+    def replace(a, b):
+        if locked["on"] and Path(b).name == sh.NAME:
+            raise PermissionError(13, "in use")
+        return real(a, b)
+
+    monkeypatch.setattr(sh.os, "replace", replace)
+    review = Review([Page(mine=2, correct=4)])
+    ap = pilot(review, tmp_path, auto_next=False)
+    out = handle(ap, review, tmp_path)
+    assert out.correct == "E" and "Close Answers.xlsx" in out.sheet_error
+    assert not (tmp_path / sh.NAME).exists()
+    locked["on"] = False
+    assert ap.flush() == ""
+    assert AnswerSheet(tmp_path).get(16).correct == "E"
+    assert ap.flush() is None  # nothing waiting any more
+
+
+def test_sheet_has_question_numbers_and_keeps_your_notes(tmp_path):
+    import openpyxl
+
+    s = AnswerSheet(tmp_path)
+    s.record(3, result="✓", mine="A", correct="A")
+    wb = openpyxl.load_workbook(tmp_path / "Answers.xlsx")
+    ws = wb.active
+    assert [ws.cell(1, c).value for c in range(1, 5)] == [
+        "Question", "Result", "My answer", "Correct answer"]
+    assert [ws.cell(r, 1).value for r in range(2, 42)] == list(range(1, 41))
+    ws.cell(4, 6, "revise this one")  # your own note next to Q3
+    wb.save(tmp_path / "Answers.xlsx")
+    AnswerSheet(tmp_path).record(16, result="✗", mine="C", correct="B")
+    ws = openpyxl.load_workbook(tmp_path / "Answers.xlsx").active
+    assert ws.cell(4, 6).value == "revise this one"
+    assert [ws.cell(17, c).value for c in range(1, 5)] == [16, "✗", "C", "B"]
+
+
+# ---- watcher: screenshot first, then the autopilot, once per question ------------------------
+
+def test_watcher_saves_then_answers_then_moves_on(tmp_path):
+    review = Review([Page(q=16, mine=2, correct=4), Page(q=17, status="CORRECT", mine=1),
+                     Page(q=18, mine=0, correct=3, has_next=False)])
+    cfg = Config(save_folder=str(tmp_path), full_scan_interval_s=0.0, confirm_scans=2)
+    ap = Autopilot(cfg, review, review, sleep=review.sleep, clock=review.clock)
+    ap._ocr = review.ocr_items
+    answers = []
+    w = Watcher(cfg, review, lambda: review, autopilot=ap, on_answer=answers.append)
+    w.grabber = review
+    w.activate(tmp_path)
+    saved = []
+    for _ in range(12):
+        saved += [e.path.name for e in w.tick()]
+    assert saved == ["Q16.png", "Q17.png", "Q18.png"]
+    assert [(a.question, a.correct) for a in answers] == [(16, "E"), (17, "B"), (18, "D")]
+    sheet = AnswerSheet(tmp_path)
+    assert [sheet.get(q).correct for q in (16, 17, 18)] == ["E", "B", "D"]

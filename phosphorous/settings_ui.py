@@ -9,6 +9,7 @@ keep it short enough for a 1366x768 laptop, or a 1080p screen at 150%.
 from __future__ import annotations
 
 import ctypes
+import logging
 import sys
 import time
 import tkinter as tk
@@ -20,7 +21,9 @@ from PIL import Image, ImageDraw, ImageTk
 
 from . import __version__, winutil
 from .capture import build_path
-from .hotkey import parse_hotkey
+from .hotkey import describe, normalize, parse_spec, pretty
+
+log = logging.getLogger(__name__)
 
 # ---- look -------------------------------------------------------------------
 BG = "#0a0f1e"
@@ -86,7 +89,7 @@ def _smooth(w: int, h: int, draw: Callable[[ImageDraw.ImageDraw, int], None]) ->
 
 
 def pretty_keys(spec: str) -> str:
-    return "+".join(p.capitalize() if len(p) > 2 else p.upper() for p in spec.lower().split("+"))
+    return pretty(spec)
 
 
 def _spaced(title: str) -> str:
@@ -253,42 +256,67 @@ class Slider(tk.Canvas):
 
 
 class HotkeyField(tk.Entry):
-    """Click, then press the key combination you want. Esc cancels."""
+    """Click, then press a key combination (Ctrl+F2) or tap modifier keys a few
+    times (Ctrl Ctrl Ctrl). Esc cancels. ``spec`` holds the saved form."""
 
-    WAITING = "press keys…"
+    WAITING = "press or tap…"
+    MOD_KEYS = {"control_l": "ctrl", "control_r": "ctrl", "shift_l": "shift", "shift_r": "shift",
+                "alt_l": "alt", "alt_r": "alt", "win_l": "win", "win_r": "win",
+                "super_l": "win", "super_r": "win"}
+    TAP_GAP_MS = 700
 
     def __init__(self, master, value: str):
-        value = pretty_keys(value)
-        self.var = tk.StringVar(value=value)
-        super().__init__(master, textvariable=self.var, width=12, justify="center", font=F_KEY,
+        try:
+            self.spec = normalize(value)
+        except ValueError:
+            self.spec = value
+        self.var = tk.StringVar(value=pretty(self.spec))
+        super().__init__(master, textvariable=self.var, width=14, justify="center", font=F_KEY,
                          bg=FIELD, fg=TEXT, relief="flat", insertwidth=0, cursor="hand2",
                          highlightthickness=px(1), highlightbackground=LINE, highlightcolor=ACCENT)
-        self._before = value
+        self._armed = False
+        self._job = None
         self.bind("<FocusIn>", self._arm)
         self.bind("<FocusOut>", self._disarm)
         self.bind("<KeyPress>", self._key)
+        self.bind("<KeyRelease>", self._release)
 
     def _arm(self, _e=None):
-        self._before = self.var.get()
+        self._armed = True
+        self._held: set[str] = set()
+        self._chord: set[str] = set()
+        self._dirty = False
+        self._taps, self._last, self._last_t = 0, None, 0
         self.var.set(self.WAITING)
         self.configure(fg=ACCENT_HI)
 
     def _disarm(self, _e=None):
-        if self.var.get() == self.WAITING:
-            self.var.set(self._before)
+        self._armed = False
+        if self._job:
+            self.after_cancel(self._job)
+            self._job = None
+        self.var.set(pretty(self.spec))
         self.configure(fg=TEXT)
+
+    def _set(self, spec: str) -> None:
+        self.spec = normalize(spec)
+        self.var.set(pretty(self.spec))
+        self.winfo_toplevel().focus_set()
 
     def _key(self, e):
         name = e.keysym.lower()
-        if name in ("control_l", "control_r", "shift_l", "shift_r", "alt_l", "alt_r",
-                    "win_l", "win_r", "super_l", "super_r"):
+        if name in self.MOD_KEYS:
+            if not self._held:
+                self._chord, self._dirty = set(), False
+            self._held.add(self.MOD_KEYS[name])
+            self._chord.add(self.MOD_KEYS[name])
             return "break"
         if name in ("tab", "iso_left_tab"):
             return None  # let Tab move on
         if name == "escape":
-            self.var.set(self._before)
             self.winfo_toplevel().focus_set()
             return "break"
+        self._dirty, self._taps = True, 0
         mods = []
         if e.state & 0x4:
             mods.append("ctrl")
@@ -299,13 +327,41 @@ class HotkeyField(tk.Entry):
         key = {"prior": "pageup", "next": "pagedown", "return": "enter"}.get(name, name)
         spec = "+".join(mods + [key])
         try:
-            parse_hotkey(spec)
+            parse_spec(spec)
         except ValueError:
             return "break"
-        self._before = pretty_keys(spec)
-        self.var.set(self._before)
-        self.winfo_toplevel().focus_set()
+        self._set(spec)
         return "break"
+
+    def _release(self, e):
+        mod = self.MOD_KEYS.get(e.keysym.lower())
+        if mod is None or not self._armed:
+            return None
+        self._held.discard(mod)
+        if self._held or self._dirty or not self._chord:
+            return "break"
+        chord = frozenset(self._chord)
+        if chord == self._last and e.time - self._last_t <= self.TAP_GAP_MS:
+            self._taps = min(5, self._taps + 1)
+        else:
+            self._taps = 1
+        self._last, self._last_t = chord, e.time
+        keys = "+".join(m for m in ("ctrl", "shift", "alt", "win") if m in chord)
+        self.var.set(f"{pretty(keys)} ×{self._taps}…")
+        if self._job:
+            self.after_cancel(self._job)
+        self._job = self.after(self.TAP_GAP_MS, lambda: self._finish(keys))
+        return "break"
+
+    def _finish(self, keys: str) -> None:
+        self._job = None
+        if not self._armed:
+            return
+        if self._taps >= 2:
+            self._set(f"{keys} x{self._taps}")
+        else:  # a single tap is too easy to do by accident
+            self._taps = 0
+            self.var.set(self.WAITING)
 
 
 class _Tip:
@@ -363,6 +419,7 @@ class SettingsWindow:
         self.on_save = on_save
         self._ready = False
         self.win = tk.Toplevel(root, bg=BG)
+        self.win.withdraw()  # shown once it's built and placed (no jump, no off-screen start)
         self.win.title("Phosphorous")
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self.close)
@@ -374,8 +431,12 @@ class SettingsWindow:
         self._sync_dirty()
         self.refresh()
         self._tick()
-        _dark_titlebar(self.win)
         self._place()
+        self.win.deiconify()
+        _dark_titlebar(self.win)
+        # Windows may still drop a new window at its own default spot: put it back
+        for ms in (50, 400):
+            self.win.after(ms, self._place)
         self.win.lift()
         self.win.attributes("-topmost", True)
         self.win.after(200, lambda: self.win.attributes("-topmost", False))
@@ -383,8 +444,11 @@ class SettingsWindow:
 
     def _place(self) -> None:
         """Centre in the usable screen area (above the taskbar), never off-screen."""
+        if not self.exists():
+            return
         self.win.update_idletasks()
-        w, h = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
+        w = max(self.win.winfo_reqwidth(), self.win.winfo_width())
+        h = max(self.win.winfo_reqheight(), self.win.winfo_height())
         area = winutil.work_area() or (0, 0, self.win.winfo_screenwidth(),
                                        self.win.winfo_screenheight() - px(48))
         left, top, right, bottom = area
@@ -392,11 +456,13 @@ class SettingsWindow:
         x = left + max(0, (right - left - w) // 2)
         y = top + max(0, (bottom - top - h - chrome) // 2)
         self.win.geometry(f"+{x}+{y}")
+        log.debug("Settings placed at %s,%s (%sx%s, now at %s,%s)", x, y, w, h,
+                  self.win.winfo_rootx(), self.win.winfo_rooty())
 
     # ---- building blocks ----------------------------------------------------------
     def _card(self, parent, title: str) -> tk.Frame:
         tk.Label(parent, text=_spaced(title), bg=BG, fg=MUTED, font=F_SEC).pack(
-            anchor="w", pady=(px(16), px(6)))
+            anchor="w", pady=(px(14), px(5)))
         card = tk.Frame(parent, bg=CARD, highlightthickness=px(1), highlightbackground=LINE)
         card.pack(fill="x")
         return card
@@ -406,7 +472,7 @@ class SettingsWindow:
         if card.winfo_children():
             tk.Frame(card, bg=LINE, height=1).pack(fill="x", padx=px(14))
         row = tk.Frame(card, bg=CARD)
-        row.pack(fill="x", padx=px(14), pady=px(10))
+        row.pack(fill="x", padx=px(14), pady=px(8))
         left = tk.Frame(row, bg=CARD)
         left.pack(side="left", fill="x", expand=True)
         tk.Label(left, text=title, bg=CARD, fg=TEXT, font=F).pack(anchor="w")
@@ -418,11 +484,12 @@ class SettingsWindow:
             lbl.pack(anchor="w")
         right = tk.Frame(row, bg=CARD)
         right.pack(side="right")
+        self._last_left = left
         return right
 
     # ---- layout -------------------------------------------------------------------
     def _build(self) -> None:
-        outer = tk.Frame(self.win, bg=BG, padx=px(22), pady=px(18))
+        outer = tk.Frame(self.win, bg=BG, padx=px(22), pady=px(14))
         outer.pack(fill="both", expand=True)
 
         # header: logo, name, version ........................ status pill
@@ -458,10 +525,11 @@ class SettingsWindow:
         self._build_folder(left)
         self._build_indicator(left)
         self._build_shortcuts(right)
+        self._build_answers(right)
         self._build_general(right)
 
         foot = tk.Frame(outer, bg=BG)
-        foot.pack(fill="x", pady=(px(18), 0))
+        foot.pack(fill="x", pady=(px(14), 0))
         self.msg = tk.Label(foot, text="", bg=BG, fg=DANGER, font=F_S)
         self.msg.pack(side="left")
         self.save_btn = FlatButton(foot, "Save changes", self._save, kind="primary", font=F_B,
@@ -475,7 +543,7 @@ class SettingsWindow:
         card = tk.Frame(parent, bg=CARD, highlightthickness=px(1), highlightbackground=LINE)
         card.pack(fill="x", pady=(px(16), 0))
         inner = tk.Frame(card, bg=CARD)
-        inner.pack(fill="x", padx=px(16), pady=px(16))
+        inner.pack(fill="x", padx=px(16), pady=px(14))
         top = tk.Frame(inner, bg=CARD)
         top.pack(fill="x")
         self.watch_btn = FlatButton(top, "Start watching", self.app.toggle, kind="primary",
@@ -486,8 +554,11 @@ class SettingsWindow:
         self.activity = tk.Label(inner, bg=CARD, fg=SUB, font=F_S, anchor="w", justify="left",
                                  wraplength=px(self.COL_W - 40))
         self.activity.pack(fill="x", pady=(px(12), 0))
-        self.show_last = FlatButton(inner, "Show in folder", self._reveal_last, kind="link",
+        self.links = tk.Frame(inner, bg=CARD)
+        self.show_last = FlatButton(self.links, "Show in folder", self._reveal_last, kind="link",
                                     font=F_S, padx=0, pady=1)
+        self.open_sheet = FlatButton(self.links, "Open Answers.xlsx", self._open_sheet,
+                                     kind="link", font=F_S, padx=0, pady=1)
 
     def _build_folder(self, parent) -> None:
         card = self._card(parent, "Save screenshots to")
@@ -504,23 +575,38 @@ class SettingsWindow:
             side="left", padx=px(6))
         tk.Label(btns, text="Tip: one folder per test", bg=CARD, fg=MUTED,
                  font=F_S).pack(side="right")
+        names = tk.Frame(inner, bg=CARD)
+        names.pack(fill="x", pady=(px(10), 0))
+        tk.Label(names, text="File name", bg=CARD, fg=TEXT, font=F).pack(side="left")
+        self.template = tk.StringVar(value=self.cfg.filename_template)
+        name = _entry(names, self.template, 13)
+        name.pack(side="left", padx=px(10), ipady=px(3))
+        _Tip(name, "Use {question}, {total} and {status}, e.g. Q{question} {status}")
+        self.name_hint = tk.StringVar()
+        tk.Label(names, textvariable=self.name_hint, bg=CARD, fg=MUTED, font=F_S).pack(side="left")
+        self.template.trace_add("write", lambda *_: self._update_name_hint())
+        self._update_name_hint()
 
     def _build_shortcuts(self, parent) -> None:
-        card = self._card(parent, "Shortcuts & file name")
+        card = self._card(parent, "Shortcuts")
         r = self._row(card, "Start / stop watching", "Saves each new question by itself")
         self.hk_watch = HotkeyField(r, self.cfg.hotkey)
         self.hk_watch.pack(ipady=px(4))
+        _Tip(self.hk_watch, "Click, then press keys (Ctrl+F2) or tap one a few times (Ctrl Ctrl Ctrl)")
         r = self._row(card, "Capture now", "Saves this screen right away")
         self.hk_cap = HotkeyField(r, self.cfg.capture_hotkey)
         self.hk_cap.pack(ipady=px(4))
-        self.name_hint = tk.StringVar()
-        r = self._row(card, "File name", sub_var=self.name_hint)
-        self.template = tk.StringVar(value=self.cfg.filename_template)
-        name = _entry(r, self.template, 13)
-        name.pack(ipady=px(4))
-        _Tip(name, "Use {question}, {total} and {status}, e.g. Q{question} {status}")
-        self.template.trace_add("write", lambda *_: self._update_name_hint())
-        self._update_name_hint()
+        _Tip(self.hk_cap, "Click, then press keys (Ctrl+F3) or tap one a few times (Ctrl+Shift ×3)")
+
+    def _build_answers(self, parent) -> None:
+        card = self._card(parent, "Answers")
+        r = self._row(card, "Fill in Answers.xlsx",
+                      "Clicks Show Answer on wrong ones and writes down the right option")
+        self.record_answers = Switch(r, self.cfg.record_answers)
+        self.record_answers.pack()
+        r = self._row(card, "Go to the next question", "Clicks Next after each one: hands-free")
+        self.auto_next = Switch(r, self.cfg.auto_next)
+        self.auto_next.pack()
 
     def _build_indicator(self, parent) -> None:
         card = self._card(parent, "Saved indicator")
@@ -532,13 +618,36 @@ class SettingsWindow:
                                    lambda v: f"{int(v)} px")
         self.opacity_s = self._slider(sliders, "Opacity", 0.15, 1.0, self.cfg.toast_opacity, 0.05,
                                       lambda v: f"{int(round(v * 100))} %")
-        FlatButton(sliders, "Show it on screen", self._preview_toast, font=F_S,
-                   padx=10, pady=4).pack(anchor="w", pady=(px(10), 0))
-        self.pw, self.ph = px(112), px(96)
-        self.preview = tk.Label(inner, bg=CARD, bd=0)
-        self.preview.pack(side="right", padx=(px(10), 0))
+        row = tk.Frame(sliders, bg=CARD)
+        row.pack(fill="x", pady=(px(6), 0))
+        tk.Label(row, text="Corner", bg=CARD, fg=TEXT, font=F, width=7, anchor="w").pack(side="left")
+        self.corner = tk.StringVar(value=self.cfg.toast_corner)
+        self.corner_btns = {}
+        for c in ("left", "right"):
+            b = FlatButton(row, c.capitalize(), lambda c=c: self.corner.set(c), font=F_S,
+                           padx=10, pady=3)
+            b.pack(side="left", padx=(0, px(4)))
+            self.corner_btns[c] = b
+        self.corner.trace_add("write", lambda *_: self._corner_changed())
+        self._paint_corner()
+        side = tk.Frame(inner, bg=CARD)
+        side.pack(side="right", padx=(px(10), 0))
+        self.pw, self.ph = px(112), px(84)
+        self.preview = tk.Label(side, bg=CARD, bd=0)
+        self.preview.pack()
+        FlatButton(side, "Try it", self._preview_toast, kind="link", font=F_S, padx=0,
+                   pady=1).pack(pady=(px(4), 0))
         self._preview_bg = self._make_corner()
         self._draw_preview()
+
+    def _paint_corner(self) -> None:
+        for c, b in self.corner_btns.items():
+            b.set_kind("primary" if self.corner.get() == c else "secondary")
+
+    def _corner_changed(self) -> None:
+        self._paint_corner()
+        self._draw_preview()
+        self._sync_dirty()
 
     def _slider(self, parent, label, lo, hi, value, step, fmt) -> Slider:
         row = tk.Frame(parent, bg=CARD)
@@ -562,17 +671,23 @@ class SettingsWindow:
         r = self._row(card, "Start with Windows", "Waits in the tray for your shortcut")
         self.autostart = Switch(r, self.cfg.start_with_windows)
         self.autostart.pack()
-        r = self._row(card, "Check for updates", "Once a day, only when you're online")
+        self.update_text = tk.StringVar()
+        r = self._row(card, "Check for updates")
         self.autoupdate = Switch(r, self.cfg.check_for_updates)
         self.autoupdate.pack()
-        self.update_text = tk.StringVar()
-        r = self._row(card, "Updates", sub_var=self.update_text)
-        self.check_btn = FlatButton(r, "Check now", self.app.check_updates_now, font=F_S,
-                                    padx=10, pady=4)
-        self.install_btn = FlatButton(r, "Install", self.app.install_update, kind="primary",
-                                      font=(FAMILY, 9, "bold"), padx=12, pady=4)
+        status = tk.Frame(self._last_left, bg=CARD)  # "You have version x  ·  Check now"
+        status.pack(anchor="w")
+        tk.Label(status, textvariable=self.update_text, bg=CARD, fg=MUTED, font=F_S).pack(
+            side="left")
+        links = tk.Frame(status, bg=CARD)
+        links.pack(side="left", padx=(px(8), 0))
+        self.check_btn = FlatButton(links, "Check now", self.app.check_updates_now, kind="link",
+                                    font=F_S, padx=0, pady=0)
+        self.install_btn = FlatButton(links, "Install", self.app.install_update, kind="primary",
+                                      font=(FAMILY, 9, "bold"), padx=10, pady=1)
         for var in (self.autostart.var, self.autoupdate.var, self.folder, self.template,
-                    self.hk_watch.var, self.hk_cap.var):
+                    self.hk_watch.var, self.hk_cap.var, self.record_answers.var,
+                    self.auto_next.var):
             var.trace_add("write", lambda *_: self._sync_dirty())
 
     # ---- popup preview: a screen corner with the blip where it will appear ----------
@@ -586,7 +701,7 @@ class SettingsWindow:
             d.line([(0, y), (w, y)], fill=tuple(int(a + (b - a) * t) for a, b in zip(top, bot)))
         bar = px(14)
         d.rectangle([0, h - bar, w, h], fill=_rgb("#0b0f1c"))
-        for i, x in enumerate((px(8), px(19), px(30))):  # taskbar icons
+        for i, x in enumerate((px(45), px(56), px(67))):  # taskbar icons, centred
             d.rounded_rectangle([x, h - bar + px(4), x + px(7), h - px(4)], radius=px(2),
                                 fill=_rgb("#3d8bff") if i == 0 else _rgb("#33415f"))
         for i in range(3):  # clock
@@ -595,7 +710,7 @@ class SettingsWindow:
         return img
 
     def _draw_preview(self) -> None:
-        if not hasattr(self, "_preview_bg"):
+        if not hasattr(self, "_preview_bg") or not hasattr(self, "corner"):
             return
         size = max(4, px(self.size_s.var.get()))
         op = float(self.opacity_s.var.get())
@@ -603,7 +718,7 @@ class SettingsWindow:
         orb = self.logo.resize((size, size), Image.LANCZOS)
         orb.putalpha(orb.getchannel("A").point(lambda a: int(a * op)))
         margin = max(px(4), size // 2)
-        x = max(0, self.pw - size - margin)
+        x = margin if self.corner.get() == "left" else max(0, self.pw - size - margin)
         y = max(0, self.ph - px(14) - size - margin)
         img.alpha_composite(orb, (x, y))
         k = 4  # rounded corners
@@ -619,25 +734,30 @@ class SettingsWindow:
         tmpl = self.template.get().strip() or "Q{question}"
         return {
             "save_folder": self.folder.get().strip().strip('"'),
-            "hotkey": self.hk_watch.var.get().lower().replace(" ", ""),
-            "capture_hotkey": self.hk_cap.var.get().lower().replace(" ", ""),
+            "hotkey": self.hk_watch.spec,
+            "capture_hotkey": self.hk_cap.spec,
             "filename_template": tmpl,
             "manual_filename_template": tmpl,
             "toast_size": int(self.size_s.var.get()),
             "toast_opacity": round(float(self.opacity_s.var.get()), 2),
+            "toast_corner": self.corner.get(),
+            "record_answers": bool(self.record_answers.var.get()),
+            "auto_next": bool(self.auto_next.var.get()),
             "start_with_windows": bool(self.autostart.var.get()),
             "check_for_updates": bool(self.autoupdate.var.get()),
         }
 
     def _dirty(self) -> bool:
         v = self._values()
-        if HotkeyField.WAITING in (v["hotkey"], v["capture_hotkey"]):
-            v["hotkey"] = v["hotkey"].replace(HotkeyField.WAITING, self.cfg.hotkey)
-            v["capture_hotkey"] = v["capture_hotkey"].replace(HotkeyField.WAITING,
-                                                              self.cfg.capture_hotkey)
         if v["save_folder"]:
             v["save_folder"] = str(Path(v["save_folder"]))
-        return v != {k: getattr(self.cfg, k) for k in v}
+        old = {k: getattr(self.cfg, k) for k in v}
+        for k in ("hotkey", "capture_hotkey"):
+            try:
+                old[k] = normalize(old[k])
+            except ValueError:
+                pass
+        return v != old
 
     def _sync_dirty(self) -> None:
         if self._ready:
@@ -665,21 +785,39 @@ class SettingsWindow:
         self.watch_key.configure(text=pretty_keys(self.cfg.hotkey))
 
         last = getattr(self.app, "last_saved", None)
-        if last is not None:
-            count = getattr(self.app, "session_count", 1)
-            when = _ago(getattr(self.app, "last_saved_at", time.time()))
-            self.activity.configure(fg=SUB, text=(
-                f"Last saved  {Path(last).name}  ·  {when}\n"
-                f"{count} screenshot{'s' if count != 1 else ''} since Phosphorous started"))
-            if not self.show_last.winfo_manager():
-                self.show_last.pack(anchor="w", pady=(px(4), 0))
+        ans = getattr(self.app, "last_answer", None)
+        if last is not None or ans is not None:
+            lines = []
+            if last is not None:
+                count = getattr(self.app, "session_count", 1)
+                when = _ago(getattr(self.app, "last_saved_at", time.time()))
+                lines.append(f"Last saved  {Path(last).name}  ·  {when}  ·  "
+                             f"{count} screenshot{'s' if count != 1 else ''}")
+            if ans is not None:
+                n = getattr(self.app, "answer_count", 0)
+                if ans.correct and ans.correct != "?":
+                    what = f"Q{ans.question}: {ans.correct}"
+                    if ans.mine and ans.mine != ans.correct:
+                        what += f" (you picked {ans.mine})"
+                else:
+                    what = f"Q{ans.question}: couldn't read the answer"
+                lines.append(f"{what}  ·  {n} answer{'s' if n != 1 else ''} written")
+            self.activity.configure(fg=SUB, text="\n".join(lines))
+            if not self.links.winfo_manager():
+                self.links.pack(anchor="w", pady=(px(4), 0))
+            for b, show in ((self.show_last, last is not None), (self.open_sheet, self._sheet_path())):
+                if show and not b.winfo_manager():
+                    b.pack(side="left", padx=(0, px(14)))
+                elif not show:
+                    b.pack_forget()
         else:
-            self.show_last.pack_forget()
+            self.links.pack_forget()
+            answers = " Answers go into Answers.xlsx." if self.cfg.record_answers else ""
             self.activity.configure(fg=MUTED, text=(
-                "Watching. Step through the review; each question is saved once."
+                f"Watching. Open a question in the review; each one is saved once.{answers}"
                 if watching else
-                f"Open the test review, then press {pretty_keys(self.cfg.hotkey)}. "
-                f"Each question is saved once, by itself."))
+                f"Open the test review, then {describe(self.cfg.hotkey)}. "
+                f"Each question is saved once, by itself.{answers}"))
 
         problem = getattr(self.app, "problem", "")
         if problem:
@@ -711,7 +849,7 @@ class SettingsWindow:
                       else (self.check_btn, self.install_btn))
         hide.pack_forget()
         if not show.winfo_manager():
-            show.pack()
+            show.pack(anchor="w")
         self.update_text.set(text)
         self.check_btn.set_enabled(st not in ("checking", "downloading"))
         self.install_btn.set_enabled(st != "downloading")
@@ -737,6 +875,16 @@ class SettingsWindow:
         else:
             self._say("That folder doesn't exist yet. Save first.")
 
+    def _sheet_path(self) -> Path | None:
+        f = self.cfg.save_folder
+        p = Path(f) / "Answers.xlsx" if f else None
+        return p if p is not None and p.exists() else None
+
+    def _open_sheet(self) -> None:
+        p = self._sheet_path()
+        if p is not None:
+            self.app.open_path(str(p))
+
     def _reveal_last(self) -> None:
         last = getattr(self.app, "last_saved", None)
         if last is not None and hasattr(self.app, "reveal"):
@@ -744,7 +892,7 @@ class SettingsWindow:
 
     def _preview_toast(self) -> None:
         self.app.preview_toast(int(self.size_s.var.get()),
-                               round(float(self.opacity_s.var.get()), 2))
+                               round(float(self.opacity_s.var.get()), 2), self.corner.get())
 
     def _save(self) -> None:
         if not self.save_btn.enabled:
@@ -752,7 +900,7 @@ class SettingsWindow:
         v = self._values()
         for spec in (v["hotkey"], v["capture_hotkey"]):
             try:
-                parse_hotkey(spec)
+                parse_spec(spec)
             except ValueError:
                 self._say(f"“{spec}” isn't a valid shortcut")
                 return

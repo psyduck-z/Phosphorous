@@ -12,7 +12,9 @@ Per monitor, every ``scan_interval_s``:
    pages and page transitions are never saved.
 4. Each question number is saved once: never twice in a session, and (by
    default, ``if_exists="skip"``) not at all if its file is already in the
-   folder - e.g. after Ctrl+F3, or when watching is restarted.
+   folder - e.g. after a manual capture, or when watching is restarted.
+5. Right after that, the autopilot (if on) writes the answer in Answers.xlsx,
+   reveals the right one for wrong answers, and moves to the next question.
 """
 
 from __future__ import annotations
@@ -67,13 +69,16 @@ class SavedEvent:
 class Session:
     folder: Path
     saved: set[int] = field(default_factory=set)
+    handled: set[int] = field(default_factory=set)  # autopilot done with it
 
 
 class Watcher(threading.Thread):
     def __init__(self, cfg, detector, grabber_factory: Callable,
                  on_saved: Callable[[SavedEvent], None] | None = None,
                  clock: Callable[[], float] = time.monotonic,
-                 on_error: Callable[[str], None] | None = None):
+                 on_error: Callable[[str], None] | None = None,
+                 autopilot=None, on_answer: Callable | None = None,
+                 on_sheet: Callable[[str], None] | None = None):
         super().__init__(name="phosphorous-watcher", daemon=True)
         self.cfg = cfg
         self.detector = detector
@@ -81,8 +86,13 @@ class Watcher(threading.Thread):
         self.on_saved = on_saved or (lambda e: None)
         self.on_error = on_error or (lambda m: None)
         self.clock = clock
+        self.autopilot = autopilot
+        self.on_answer = on_answer or (lambda o: None)
+        self.on_sheet = on_sheet or (lambda m: None)
         self._active = threading.Event()
         self._stop = threading.Event()
+        if autopilot is not None:  # stop clicking the moment watching is switched off
+            autopilot.alive = lambda: self._active.is_set() and not self._stop.is_set()
         self._lock = threading.Lock()
         self._session: Session | None = None
         self._states: dict[int, MonitorState] = {}
@@ -120,7 +130,11 @@ class Watcher(threading.Thread):
             self.detector.warm_up()
         except Exception:
             log.exception("OCR model failed to load")
+        last_flush = self.clock()
         while not self._stop.is_set():
+            if self.autopilot is not None and self.clock() - last_flush > 5:
+                last_flush = self.clock()
+                self._flush_sheet()
             if not self._active.wait(0.5):
                 continue
             if self._stop.is_set():
@@ -173,7 +187,9 @@ class Watcher(threading.Thread):
         h, w = frame.shape[:2]
         st.rois = det.rois(w, h) if det else None
 
-        if det is None or det.question in session.saved:
+        pilot = self.autopilot is not None and self.autopilot.enabled
+        if det is None or (det.question in session.saved
+                           and (not pilot or det.question in session.handled)):
             st.pending, st.pending_count = None, 0
             return None
 
@@ -185,7 +201,32 @@ class Watcher(threading.Thread):
             return None
 
         st.pending, st.pending_count = None, 0
-        return self._save(frame, det, session)
+        ev = self._save(frame, det, session) if det.question not in session.saved else None
+        if pilot and det.question in session.saved and det.question not in session.handled:
+            session.handled.add(det.question)  # screenshot first, then the answer
+            self._pilot(mon, frame, det, session)
+            st.sig, st.last_full = None, -1e9  # the page may have moved on: look again now
+        return ev
+
+    def _pilot(self, mon, frame: np.ndarray, det: Detection, session: Session) -> None:
+        try:
+            out = self.autopilot.handle(self.grabber, mon, frame, det, session.folder)
+        except Exception:
+            log.exception("Autopilot failed on Q%s", det.question)
+            return
+        try:
+            self.on_answer(out)
+        except Exception:
+            log.exception("on_answer callback failed")
+
+    def _flush_sheet(self) -> None:
+        try:
+            err = self.autopilot.flush()
+        except Exception:
+            log.exception("Writing the answers failed")
+            return
+        if err is not None:
+            self.on_sheet(err)
 
     def _save(self, frame: np.ndarray, det: Detection, session: Session) -> SavedEvent | None:
         if self.cfg.capture == "all" and hasattr(self.grabber, "all_monitors"):

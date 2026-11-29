@@ -7,6 +7,7 @@ so they can live in a public repo. Real screenshots stay local in
 Sample_Images/ (git-ignored).
 
     python tools/make_synthetic.py   # writes tests/fixtures/pages/*.png + labels.json
+                                     # and tests/fixtures/review/ (Show Answer flow)
 """
 
 from __future__ import annotations
@@ -20,6 +21,9 @@ from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "tests" / "fixtures" / "pages"
+REVIEW = ROOT / "tests" / "fixtures" / "review"
+BLUE = (66, 144, 222)       # the picked answer's dot
+FAINT_BLUE = (170, 200, 240)  # the right answer after "Show Answer"
 
 FONT_DIRS = [Path("/usr/share/fonts/liberation"), Path("C:/Windows/Fonts")]
 FONT_FILES = {
@@ -64,7 +68,34 @@ PAGES = [
 ]
 
 
-def page(q: int, total: int, status: str | None, seed: int) -> Image.Image:
+def radio(img: Image.Image, cx: int, cy: int, r: int = 14, dot=None) -> None:
+    """A radio button like the real one: grey disc, darker rim, optional dot (anti-aliased)."""
+    k = 4
+    s = (2 * r + 4) * k
+    big = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(big)
+    c = s / 2
+    d.ellipse([c - r * k, c - r * k, c + r * k, c + r * k], fill=(170, 170, 170, 255))
+    d.ellipse([c - (r - 2) * k, c - (r - 2) * k, c + (r - 2) * k, c + (r - 2) * k],
+              fill=(221, 221, 221, 255))
+    if dot:
+        h = r * k // 2
+        d.ellipse([c - h, c - h, c + h, c + h], fill=dot + (255,))
+    small = big.resize((2 * r + 4, 2 * r + 4), Image.LANCZOS)
+    img.paste(small, (cx - r - 2, cy - r - 2), small)
+
+
+# (question, total, status, picked, right, seed)
+REVIEW_PAGES = [
+    (24, 35, "INCORRECT", 1, 3, 11),
+    (31, 35, "INCORRECT", 0, 2, 12),
+    (35, 35, "CORRECT", 3, 3, 13),
+]
+
+
+def page(q: int, total: int, status: str | None, seed: int, chosen: int | None = None,
+         revealed: int | None = None, button: str = "Show Answer") -> Image.Image:
+    """``revealed``: index of the right answer once "Show Answer" was clicked."""
     rnd = random.Random(seed)
     W, H = 980, 650
     img = Image.new("RGB", (W, H), (190, 199, 209))
@@ -109,7 +140,14 @@ def page(q: int, total: int, status: str | None, seed: int) -> Image.Image:
 
     # result tag
     top = 70
-    if status:
+    if revealed is not None:
+        fb = font("bold", 14)
+        w = d.textlength("Correct Answer", font=fb)
+        d.rounded_rectangle([x0 + 34, 52, x0 + 54 + w, 80], 6, fill=(255, 255, 255),
+                            outline=(225, 225, 225))
+        d.text((x0 + 44, 58), "Correct Answer", font=fb, fill=(20, 20, 20))
+        top = 92
+    elif status:
         fb = font("bold", 14)
         label, col = "My Answer : ", (40, 40, 40)
         scol = (230, 40, 40) if status == "INCORRECT" else (40, 160, 60)
@@ -133,12 +171,14 @@ def page(q: int, total: int, status: str | None, seed: int) -> Image.Image:
     d.text((x0 + 42, y), line.strip(), font=fr, fill=(20, 20, 20))
 
     d.text((530, 92), ask, font=fr, fill=(20, 20, 20))
-    chosen = rnd.randrange(5)
+    pick = rnd.randrange(5)
+    chosen = pick if chosen is None else chosen
     for i, o in enumerate(opts):
         oy = 128 + i * 35
-        d.ellipse([532, oy, 558, oy + 26], fill=(220, 220, 220), outline=(180, 180, 180))
-        if i == chosen:
-            d.ellipse([538, oy + 6, 552, oy + 20], fill=(52, 136, 226))
+        dot = BLUE if i == chosen else None
+        if revealed is not None and i == revealed:
+            dot = FAINT_BLUE
+        radio(img, 545, oy + 13, dot=dot)
         d.text((578, oy + 6), o, font=fr, fill=(20, 20, 20))
 
     # score box + footer
@@ -151,7 +191,7 @@ def page(q: int, total: int, status: str | None, seed: int) -> Image.Image:
         d.text((xx, 522), t, font=font("reg", 9), fill=(20, 20, 20))
     d.rectangle([x0, 575, x1, H - 28], fill=(228, 234, 245))
     d.rectangle([x1 - 95, 577, x1, H - 30], fill=(255, 255, 255), outline=(220, 220, 220))
-    d.text((x1 - 84, 595), "Show Answer", font=fsb, fill=(20, 20, 20))
+    d.text((x1 - 48 - d.textlength(button, font=fsb) / 2, 595), button, font=fsb, fill=(20, 20, 20))
     d.text((440, H - 20), "PRACTICE_CBT", font=font("reg", 10), fill=(90, 90, 90))
     return img
 
@@ -165,6 +205,19 @@ def main() -> None:
         labels[name] = {"question": q, "total": total, "status": status}
     (OUT / "labels.json").write_text(json.dumps(labels, indent=2) + "\n")
     print(f"wrote {len(labels)} pages to {OUT}")
+
+    # A short review for the Show Answer flow (tools/ci_e2e.ps1 clicks through it):
+    # each page, then the same page after "Show Answer" with a Next button.
+    REVIEW.mkdir(parents=True, exist_ok=True)
+    review = {}
+    for n, (q, total, status, chosen, right, seed) in enumerate(REVIEW_PAGES, start=1):
+        page(q, total, status, seed, chosen=chosen).save(REVIEW / f"R{n}.png", optimize=True)
+        page(q, total, status, seed, chosen=chosen, revealed=right, button="Next").save(
+            REVIEW / f"R{n}a.png", optimize=True)
+        review[f"R{n}"] = {"question": q, "status": status, "mine": "ABCDE"[chosen],
+                           "correct": "ABCDE"[right]}
+    (REVIEW / "labels.json").write_text(json.dumps(review, indent=2) + "\n")
+    print(f"wrote {len(review)} review pages to {REVIEW}")
 
 
 if __name__ == "__main__":

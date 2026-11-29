@@ -1,0 +1,20 @@
+{
+  "R1": {
+    "question": 24,
+    "status": "INCORRECT",
+    "mine": "B",
+    "correct": "D"
+  },
+  "R2": {
+    "question": 31,
+    "status": "INCORRECT",
+    "mine": "A",
+    "correct": "C"
+  },
+  "R3": {
+    "question": 35,
+    "status": "CORRECT",
+    "mine": "D",
+    "correct": "D"
+  }
+}

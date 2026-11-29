@@ -346,9 +346,25 @@ def test_faint_popup_defaults_are_upgraded_once(tmp_path, monkeypatch):
     (tmp_path / "config.json").write_text(json.dumps(
         {"version": 2, "toast_size": 18, "toast_opacity": 0.35, "toast_ms": 1100}))
     c = cmod.Config.load()
-    assert (c.toast_size, c.toast_opacity, c.toast_ms) == cmod.NEW_TOAST and c.version == 4
+    assert (c.toast_size, c.toast_opacity, c.toast_ms) == cmod.NEW_TOAST and c.version == 5
     assert c.if_exists == "skip"  # old "number" default made duplicates
+    assert (c.hotkey, c.capture_hotkey, c.toast_corner) == ("ctrl x3", "ctrl+shift x3", "left")
     # a size the user picked themselves is kept
     (tmp_path / "config.json").write_text(json.dumps(
         {"version": 2, "toast_size": 22, "toast_opacity": 0.35, "toast_ms": 1100}))
     assert cmod.Config.load().toast_size == 22
+
+
+def test_old_shortcuts_become_taps_but_custom_ones_stay(tmp_path, monkeypatch):
+    import json
+
+    import phosphorous.config as cmod
+
+    monkeypatch.setattr(cmod, "data_dir", lambda: tmp_path)
+    (tmp_path / "config.json").write_text(json.dumps(
+        {"version": 4, "hotkey": "ctrl+f2", "capture_hotkey": "alt+f9", "toast_corner": "right"}))
+    c = cmod.Config.load()
+    assert (c.hotkey, c.capture_hotkey, c.toast_corner) == ("ctrl x3", "alt+f9", "left")
+    c.toast_corner = "right"
+    c.save()
+    assert cmod.Config.load().toast_corner == "right"  # migrated once only

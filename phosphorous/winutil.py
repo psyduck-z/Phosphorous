@@ -302,3 +302,40 @@ def set_start_with_windows(enabled: bool, user_choice: bool = False) -> bool:
         except FileNotFoundError:
             pass
     return True
+
+
+class Mouse:
+    """Clicks and wheel turns at screen coordinates (physical pixels).
+
+    The pointer is put back where it was afterwards, so you barely notice.
+    """
+
+    LEFTDOWN, LEFTUP, WHEEL = 0x0002, 0x0004, 0x0800
+
+    def __init__(self) -> None:
+        if IS_WIN:
+            u = ctypes.windll.user32
+            u.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+            u.mouse_event.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.DWORD,
+                                      wintypes.DWORD, ctypes.c_size_t]
+            self._u = u
+
+    def _at(self, x: int, y: int, *events: tuple[int, int]) -> None:
+        if not IS_WIN:
+            return
+        back = cursor_pos()
+        self._u.SetCursorPos(int(x), int(y))
+        time.sleep(0.06)  # let the page see the pointer arrive (hover)
+        for flags, data in events:
+            self._u.mouse_event(flags, 0, 0, data & 0xFFFFFFFF, 0)
+            time.sleep(0.05)
+        time.sleep(0.05)
+        if back is not None:
+            self._u.SetCursorPos(*back)
+
+    def click(self, x: int, y: int) -> None:
+        self._at(x, y, (self.LEFTDOWN, 0), (self.LEFTUP, 0))
+
+    def scroll(self, x: int, y: int, notches: int) -> None:
+        """Negative = down (towards the end of the page)."""
+        self._at(x, y, *[(self.WHEEL, 120 if notches > 0 else -120)] * abs(notches))

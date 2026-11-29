@@ -29,8 +29,9 @@ NEW_TOAST = (30, 0.7, 1600)
 @dataclass
 class Config:
     save_folder: str = ""
-    hotkey: str = "ctrl+f2"            # start/stop watching
-    capture_hotkey: str = "ctrl+f3"    # screenshot right now, tag not required
+    # "ctrl x3" = tap Ctrl three times; key combinations like "ctrl+f2" work too
+    hotkey: str = "ctrl x3"            # start/stop watching
+    capture_hotkey: str = "ctrl+shift x3"  # screenshot right now, tag not required
     # File name without extension. Fields: {question} {total} {status}
     filename_template: str = "Q{question}"
     manual_filename_template: str = "Q{question}"  # for the capture hotkey
@@ -50,11 +51,17 @@ class Config:
     toast_size: int = 30               # logical px (scaled for DPI)
     toast_opacity: float = 0.7
     toast_ms: int = 1600
+    toast_corner: str = "left"         # bottom-"left" or bottom-"right" of the screen
+    # After each saved question: write it in Answers.xlsx; for wrong ones click
+    # "Show Answer" and read the right option. Then click "Next" by itself.
+    record_answers: bool = True
+    auto_next: bool = True
+    sheet_rows: int = 40               # question numbers written up front
     start_with_windows: bool = True
     check_for_updates: bool = True
     update_repo: str = "psyduck-z/Phosphorous"
     last_update_check: float = 0.0
-    version: int = 4  # settings format; bumped when a default must be re-applied
+    version: int = 5  # settings format; bumped when a default must be re-applied
 
     @classmethod
     def path(cls) -> Path:
@@ -80,7 +87,14 @@ class Config:
                     cfg.toast_size, cfg.toast_opacity, cfg.toast_ms = NEW_TOAST
                 if ver < 4 and cfg.if_exists == "number":
                     cfg.if_exists = "skip"  # old default made Q16 (2).png duplicates
-                cfg.version = 4
+                if ver < 5:
+                    # shortcuts became taps; the popup moved to the left
+                    if cfg.hotkey == "ctrl+f2":
+                        cfg.hotkey = "ctrl x3"
+                    if cfg.capture_hotkey == "ctrl+f3":
+                        cfg.capture_hotkey = "ctrl+shift x3"
+                    cfg.toast_corner = "left"
+                cfg.version = 5
             except Exception:
                 log.exception("Could not read %s, using defaults", p)
         cfg.save()  # writes any new defaults so they are discoverable

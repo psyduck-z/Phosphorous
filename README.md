@@ -1,7 +1,7 @@
 # Phosphorous
  A smart screen capturer
 
-Phosphorous sits in the Windows tray. Press **Ctrl+F2** and it starts watching
+Phosphorous sits in the Windows tray. **Tap Ctrl three times** and it starts watching
 your screen with a **local** OCR model (nothing leaves your PC). When it sees a
 CBT review page, it saves a screenshot of the whole screen named after the
 question number (`Q16.png`, `Q20.png`, ...). The page must show:
@@ -9,8 +9,12 @@ question number (`Q16.png`, `Q20.png`, ...). The page must show:
 * the result tag **`My Answer : CORRECT`** / **`My Answer : INCORRECT`**
 * the header **`Question 16 of 35`** (cross-checked against `Review Sequence 16`)
 
+Then it fills in **`Answers.xlsx`** for you: for each wrong answer it clicks
+**Show Answer**, sees which option turned blue, writes the right letter down,
+and clicks **Next**. You can sit back while it goes through the whole review.
+
 Each save is confirmed by a small, silent, semi-transparent blip of the logo in
-the bottom-right corner. It makes no sound, shows no Windows notification,
+the bottom-left corner. It makes no sound, shows no Windows notification,
 doesn't take focus, and is left out of the screenshots themselves.
 
 ## Install
@@ -40,20 +44,55 @@ zip, and run `Phosphorous.exe`.
 1. On first run, Settings opens with `Pictures\Phosphorous` suggested as the
    save folder. Change it if you like, then click **Save**. The tray icon is
    grey while idle.
-2. Press **Ctrl+F2**. The tray icon lights up and watching starts.
-3. Step through the review questions. Each new question is saved once.
-4. Press **Ctrl+F2** again to stop.
+2. Open the first question of the test review, then **tap Ctrl three times**
+   (quickly, like a double-click). The tray icon lights up and watching starts.
+3. Hands off. Each question is saved once, its answer goes into
+   `Answers.xlsx`, and Phosphorous clicks on to the next one (see below).
+4. Tap Ctrl three times again to stop. It stops clicking right away.
 
-**Ctrl+F3 saves a screenshot right now**, named after the question number
+**Tap Ctrl+Shift three times** (hold both, let go, three times) **to save a
+screenshot right now**, named after the question number
 (`Q16.png`), whether or not the CORRECT/INCORRECT tag is showing. The screen
 is grabbed the instant you press the keys. If no question number is visible,
 the screenshot is still saved as `Screenshot <date time>.png`.
 
 **One file per question, never duplicates.** If `Q16.png` is already in the
 folder, watching mode leaves it alone, even after you restart watching or the
-app. Ctrl+F3 on Q16 replaces it with the current screen. **Use a separate
+app. Capture-now on Q16 replaces it with the current screen. **Use a separate
 folder for each test,** because Q16 of the next test would otherwise count as
 already saved. Settings → *Browse…* switches folders quickly.
+
+### Answers.xlsx and the autopilot
+
+After each question's screenshot is saved (always the screenshot first):
+
+1. It reads which option you picked: the blue dot. A is the top option, then
+   B, C, ...
+2. **Correct:** your answer is the right one, so it's written down as is.
+   **Incorrect:** it clicks **Show Answer**, waits for the page to change, and
+   finds the option that turned blue. If the answer list is too long for the
+   screen, it scrolls down to look, then scrolls back up.
+3. It writes the row in `Answers.xlsx` in the save folder:
+
+   | Question | Result | My answer | Correct answer |
+   |---|---|---|---|
+   | 15 | ✓ | A | A |
+   | 16 | ✗ | C | B |
+
+   Question numbers 1-40 are written in from the start. If you add your own
+   notes in other columns, they're kept. If Excel has the file open (Excel
+   locks it), the answers wait and are written as soon as you close it. The
+   red blip and the Settings banner tell you when that happens.
+4. It clicks **Next** to go to the next question, and stops at the last one
+   (e.g. 35 of 35).
+
+It only clicks buttons whose text it reads on screen (*Show Answer*, *Next*),
+and puts the mouse pointer back where it was. A question whose answer is
+already in the sheet isn't clicked again. If it can't tell which option was
+marked, it writes **`?`** instead of guessing, and keeps that screen in
+`%APPDATA%\Phosphorous\unread\` so it can be improved. If there's no *Next*
+button, move to the next question yourself; everything else still happens on
+its own. You can turn off both parts in Settings → *Answers*.
 
 **Tray:** left-click opens Settings. Right-click for watching, capture now,
 open save folder, Settings, *Update to …* (when an update is available) and
@@ -76,7 +115,7 @@ marked as done, so showing it again retries.
   row with no visual change, so half-loaded pages and page transitions are
   never saved.
 * Each question is saved once. If `Q16.png` already exists in the folder,
-  for example from Ctrl+F3 or an earlier run, it's skipped.
+  for example from capture-now or an earlier run, it's skipped.
 
 ## Settings
 
@@ -85,11 +124,12 @@ the top there's a big **Start / Stop watching** button, the last screenshot
 saved (with *Show in folder*), and any problem that needs your attention.
 Below that you'll find:
 
-* the save folder
-* both shortcuts: click the box, then press the keys
-* the file name pattern
-* the saved indicator's size and opacity, with a live preview of the screen
-  corner
+* the save folder and the file name pattern
+* both shortcuts: click the box, then either press a combination
+  (`Ctrl+F2`) or tap a key a few times (Ctrl Ctrl Ctrl → `Ctrl ×3`)
+* *Answers*: fill in Answers.xlsx, and go to the next question by itself
+* the saved indicator's size, opacity and corner (left or right), with a live
+  preview
 * Start with Windows
 * updates
 
@@ -100,14 +140,17 @@ are only there:
 
 | key | default | meaning |
 |---|---|---|
-| `hotkey` | `ctrl+f2` | start/stop watching, e.g. `ctrl+shift+f9`, `alt+q` |
-| `capture_hotkey` | `ctrl+f3` | screenshot now |
-| `manual_filename_template` | `Q{question}` | name for Ctrl+F3 shots, e.g. `Q{question} {status}` |
+| `hotkey` | `ctrl x3` | start/stop watching: taps (`ctrl x3`, `shift x2`) or a combination (`ctrl+f2`, `alt+q`) |
+| `capture_hotkey` | `ctrl+shift x3` | screenshot now |
+| `record_answers` / `auto_next` | `true` / `true` | the autopilot (also in Settings) |
+| `sheet_rows` | `40` | question numbers written into Answers.xlsx up front |
+| `manual_filename_template` | `Q{question}` | name for capture-now shots, e.g. `Q{question} {status}` |
 | `filename_template` | `Q{question}` | fields: `{question}` `{total}` `{status}` |
-| `if_exists` | `skip` | `skip`: one file per question (watching skips, Ctrl+F3 replaces). `overwrite`: both replace. `number`: keep every copy as `Q16 (2).png` |
+| `if_exists` | `skip` | `skip`: one file per question (watching skips, capture-now replaces). `overwrite`: both replace. `number`: keep every copy as `Q16 (2).png` |
 | `statuses` | `["CORRECT","INCORRECT"]` | which tags trigger a capture |
 | `capture` | `monitor` | `monitor` = screen the question is on, `all` = every monitor |
 | `toast_size` / `toast_opacity` / `toast_ms` | `30` / `0.7` / `1600` | the popup (also in Settings) |
+| `toast_corner` | `left` | `left` or `right` bottom corner |
 | `scan_interval_s` | `0.6` | how often the screen is checked |
 
 Log file: `%APPDATA%\Phosphorous\phosphorous.log`.
@@ -147,7 +190,7 @@ push to `main`. CI tests and builds it, then publishes release `vX.Y.Z`.
 * **Starts with Windows** (on by default). It adds a per-user startup entry
   (no admin needed) and re-points it on every launch, so moving the folder is
   fine. Starting with Windows turns on the tray app only. Watching still starts
-  with Ctrl+F2. To turn it off, untick *Start with Windows* in Settings.
+  with your shortcut. To turn it off, untick *Start with Windows* in Settings.
 * **Zip users: unzip first.** If you run the exe straight from inside the zip,
   Windows runs a temporary copy, so Phosphorous won't register that copy for
   startup. The installer avoids this.
@@ -180,8 +223,14 @@ It checks every page as-is and in realistic variants:
 * through the fast region-only path
 
 It also runs negatives that must **not** trigger a capture: the tag erased,
-the page body only, and an empty desktop. Ctrl+F3 mode is checked separately,
+the page body only, and an empty desktop. Capture-now mode is checked separately,
 since it has to read the number with or without the tag.
+
+The answer reading (`phosphorous/options.py`) finds the round option buttons
+by template matching, keeps the ones lined up in one column, and measures how
+blue each one is. `tests/test_autopilot.py` runs the whole Show Answer → sheet
+→ Next flow against a simulated review page that reacts to clicks and
+scrolling.
 
 ```
 python tools/evaluate.py      ->  Accuracy: 180/180 = 100.0%   (real + synthetic)
@@ -205,7 +254,9 @@ to `main`:
    * the accuracy gate
    * the exe self-test
    * a sign-in style launch
-   * real Ctrl+F3 / Ctrl+F2 key presses on synthetic pages
+   * real Ctrl ×3 / Ctrl+Shift ×3 taps on synthetic pages
+   * the autopilot clicking through a clickable review (Show Answer → Next)
+     and the resulting Answers.xlsx
    * a self-update file swap
    * the installer: install, a second launch, an upgrade over a running copy,
      `--quit`, and uninstall

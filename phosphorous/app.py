@@ -94,6 +94,9 @@ class App:
         self.update_progress = 0.0
         self.hotkey_problem = ""
         self.save_problem = ""
+        self.session_count = 0  # screenshots saved since the app started (Settings shows it)
+        self.last_saved: Path | None = None
+        self.last_saved_at = 0.0
         self._last_fail_toast = 0.0
         self._problem_shown = False
         self.tray = self._build_tray()
@@ -151,7 +154,7 @@ class App:
         except Exception:
             pass
         if self.settings_win and self.settings_win.exists():
-            self.settings_win.refresh_update()
+            self.settings_win.refresh()
 
     # ---- dialogs -------------------------------------------------------------
     def _host(self) -> tk.Toplevel:
@@ -231,6 +234,13 @@ class App:
     def open_path(self, path: str) -> None:
         _open(path)
 
+    def reveal(self, path: Path) -> None:
+        """Open the folder with this file selected."""
+        if sys.platform == "win32" and path.exists():
+            subprocess.Popen(["explorer", f"/select,{path}"])
+        else:
+            _open(str(path.parent))
+
     def open_folder(self) -> None:
         if self.cfg.save_folder and Path(self.cfg.save_folder).is_dir():
             _open(self.cfg.save_folder)
@@ -250,6 +260,7 @@ class App:
         from .settings_ui import SettingsWindow
 
         self.settings_win = SettingsWindow(self, self.root, self.logo, self.apply_settings)
+        log.info("Settings window shown")
 
     def preview_toast(self, size: int, opacity: float) -> None:
         if self._preview is not None:
@@ -367,68 +378,76 @@ class App:
 
     # ---- event pump -------------------------------------------------------------
     def _pump(self) -> None:
-        try:
-            while True:
+        while True:
+            try:
                 kind, payload = self.q.get_nowait()
-                if kind == "toggle":
-                    self.toggle()
-                elif kind == "saved":
-                    self.toast.show("saved")
-                    if self.save_problem:
-                        self.save_problem = ""
-                        self._refresh_tray()
-                elif kind == "save_error":
-                    self.save_problem = payload
-                    self._fail_toast()
-                    self._refresh_tray()
-                elif kind == "show":  # Phosphorous.exe was started again
-                    log.info("Settings opened by a second launch")
-                    self.open_settings()
-                elif kind == "capture":
-                    if payload is None:  # from the tray menu: let the menu close first
-                        self.root.after(350, self.capture)
-                    else:
-                        self.capture(payload)
-                elif kind == "open":
-                    self.open_folder()
-                elif kind == "settings":
-                    self.open_settings()
-                elif kind == "install":
-                    self.install_update()
-                elif kind == "update_state":
-                    self.update_state = payload
-                    self._refresh_tray()
-                elif kind == "update_result":
-                    state, info, manual = payload
-                    self.update_state = state if state != "available" else "idle"
-                    if info is not None:
-                        self.update_info = info
-                        log.info("Update %s available", info.version)
-                    self._refresh_tray()
-                elif kind == "update_progress":
-                    self.update_progress = payload
-                    if self.settings_win and self.settings_win.exists():
-                        self.settings_win.refresh_update()
-                elif kind == "update_ready":
-                    self._finish_update(payload)
-                elif kind == "update_failed":
-                    self.update_state = "failed"
-                    self._refresh_tray()
-                    self.tell("Phosphorous", f"The update couldn't be downloaded:\n{payload}")
-                elif kind == "error":  # a shortcut couldn't be registered
-                    log.error(payload)
-                    self.hotkey_problem = payload
-                    self._fail_toast()
-                    self._refresh_tray()
-                    if not self._problem_shown:  # Settings says what's wrong + lets you fix it
-                        self._problem_shown = True
-                        self.open_settings()
-                elif kind == "quit":
-                    self.quit()
-                    return
-        except queue.Empty:
-            pass
+            except queue.Empty:
+                break
+            try:
+                self._handle(kind, payload)
+            except Exception:  # one bad event must never stop the pump (hotkeys, popup...)
+                log.exception("Handling %s failed", kind)
+            if kind == "quit":
+                return
         self.root.after(80, self._pump)
+
+    def _handle(self, kind: str, payload) -> None:
+        if kind == "toggle":
+            self.toggle()
+        elif kind == "saved":
+            self.toast.show("saved")
+            self.session_count += 1
+            self.last_saved, self.last_saved_at = payload.path, time.time()
+            self.save_problem = ""
+            self._refresh_tray()
+        elif kind == "save_error":
+            self.save_problem = payload
+            self._fail_toast()
+            self._refresh_tray()
+        elif kind == "show":  # Phosphorous.exe was started again
+            log.info("Settings opened by a second launch")
+            self.open_settings()
+        elif kind == "capture":
+            if payload is None:  # from the tray menu: let the menu close first
+                self.root.after(350, self.capture)
+            else:
+                self.capture(payload)
+        elif kind == "open":
+            self.open_folder()
+        elif kind == "settings":
+            self.open_settings()
+        elif kind == "install":
+            self.install_update()
+        elif kind == "update_state":
+            self.update_state = payload
+            self._refresh_tray()
+        elif kind == "update_result":
+            state, info, manual = payload
+            self.update_state = state if state != "available" else "idle"
+            if info is not None:
+                self.update_info = info
+                log.info("Update %s available", info.version)
+            self._refresh_tray()
+        elif kind == "update_progress":
+            self.update_progress = payload
+            if self.settings_win and self.settings_win.exists():
+                self.settings_win.refresh_update()
+        elif kind == "update_ready":
+            self._finish_update(payload)
+        elif kind == "update_failed":
+            self.update_state = "failed"
+            self._refresh_tray()
+            self.tell("Phosphorous", f"The update couldn't be downloaded:\n{payload}")
+        elif kind == "error":  # a shortcut couldn't be registered
+            log.error(payload)
+            self.hotkey_problem = payload
+            self._fail_toast()
+            self._refresh_tray()
+            if not self._problem_shown:  # Settings says what's wrong + lets you fix it
+                self._problem_shown = True
+                self.open_settings()
+        elif kind == "quit":
+            self.quit()
 
     def _fail_toast(self) -> None:
         now = time.monotonic()

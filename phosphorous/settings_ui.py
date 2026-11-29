@@ -1,88 +1,268 @@
-"""The Settings window (tray left-click or "Settings…")."""
+"""The Settings window: tray left-click, "Settings…", or starting Phosphorous again.
+
+Plain tkinter with hand-drawn controls (switches, sliders, flat buttons) so it
+looks the same everywhere. Round shapes are drawn with PIL at 4x and scaled
+down, because Tk's canvas ovals aren't anti-aliased on Windows. Two columns
+keep it short enough for a 1366x768 laptop, or a 1080p screen at 150%.
+"""
 
 from __future__ import annotations
 
 import ctypes
 import sys
+import time
 import tkinter as tk
+import tkinter.font as tkfont
 from pathlib import Path
-from tkinter import ttk
 from typing import Callable
 
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageTk
 
 from . import __version__, winutil
 from .capture import build_path
 from .hotkey import parse_hotkey
 
-BG = "#0b1020"
-PANEL = "#121a30"
-FIELD = "#19223d"
-LINE = "#25304f"
-TEXT = "#e6ecff"
-MUTED = "#8a96b8"
+# ---- look -------------------------------------------------------------------
+BG = "#0a0f1e"
+CARD = "#111933"
+CARD_HI = "#1a2550"
+FIELD = "#0c1329"
+LINE = "#232e52"
+TEXT = "#e8edff"
+SUB = "#a9b3d6"
+MUTED = "#6c78a0"
 ACCENT = "#3d8bff"
-ACCENT_HI = "#66a6ff"
-GOOD = "#4cd6a0"
+ACCENT_HI = "#62a2ff"
+GOOD = "#3ddc97"
+GOOD_BG = "#0f2b25"
 WARN = "#ffb547"
+WARN_BG = "#2b2212"
+DANGER = "#ff6b5a"
+STOP_BG = "#3a1d27"
+STOP_HI = "#4b2533"
 
-FONT = ("Segoe UI", 10) if sys.platform == "win32" else ("Liberation Sans", 10)
-FONT_B = (FONT[0], 10, "bold")
-FONT_H = (FONT[0], 15, "bold")
-FONT_S = (FONT[0], 9)
+WIN = sys.platform == "win32"
+FAMILY = "Segoe UI" if WIN else "Liberation Sans"
+F = (FAMILY, 10)
+F_S = (FAMILY, 9)
+F_B = (FAMILY, 10, "bold")
+F_SEC = (FAMILY, 8, "bold")
+F_H = ("Segoe UI Semibold", 16) if WIN else (FAMILY, 16, "bold")
+F_BIG = ("Segoe UI Semibold", 12) if WIN else (FAMILY, 12, "bold")
+F_KEY = ("Consolas", 10) if WIN else ("Liberation Mono", 10)
+
+_S = winutil.system_dpi_scale()
 
 
-def _style(root: tk.Misc) -> None:
-    st = ttk.Style(root)
-    st.theme_use("clam")
-    st.configure(".", background=BG, foreground=TEXT, font=FONT, bordercolor=LINE,
-                 lightcolor=PANEL, darkcolor=PANEL, troughcolor=FIELD, focuscolor=ACCENT)
-    st.configure("Panel.TFrame", background=PANEL)
-    st.configure("TLabel", background=BG, foreground=TEXT)
-    st.configure("Panel.TLabel", background=PANEL)
-    st.configure("Muted.TLabel", background=PANEL, foreground=MUTED, font=FONT_S)
-    st.configure("Section.TLabel", background=BG, foreground=MUTED, font=(FONT[0], 9, "bold"))
-    st.configure("Head.TLabel", background=BG, font=FONT_H)
-    st.configure("TEntry", fieldbackground=FIELD, foreground=TEXT, insertcolor=TEXT,
-                 bordercolor=LINE, padding=6)
-    st.map("TEntry", bordercolor=[("focus", ACCENT)], lightcolor=[("focus", ACCENT)])
-    st.configure("TButton", background=FIELD, foreground=TEXT, bordercolor=LINE, padding=(12, 6))
-    st.map("TButton", background=[("active", LINE), ("disabled", PANEL)],
-           foreground=[("disabled", MUTED)])
-    st.configure("Accent.TButton", background=ACCENT, foreground="#ffffff", bordercolor=ACCENT,
-                 font=FONT_B)
-    st.map("Accent.TButton", background=[("active", ACCENT_HI), ("disabled", LINE)])
-    st.configure("TCheckbutton", background=PANEL, foreground=TEXT, indicatorbackground=FIELD,
-                 indicatorforeground=ACCENT, padding=(0, 4))
-    st.map("TCheckbutton", background=[("active", PANEL)],
-           indicatorbackground=[("selected", ACCENT)], indicatorforeground=[("selected", "#fff")])
-    st.configure("Horizontal.TScale", background=PANEL, troughcolor=FIELD, bordercolor=LINE,
-                 sliderthickness=14)
+def px(n: float) -> int:
+    """Logical -> physical pixels (the process is DPI aware)."""
+    return int(round(n * _S))
 
 
 def _dark_titlebar(win: tk.Toplevel) -> None:
-    if sys.platform != "win32":
+    if not WIN:
         return
     try:
         win.update_idletasks()
         hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
-        val = ctypes.c_int(1)
-        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(val), 4)
+        on = ctypes.c_int(1)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(on), 4)  # dark mode
+        cap = ctypes.c_int(0x001E0F0A)  # BG as COLORREF (0x00BBGGRR): Windows 11 caption colour
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(cap), 4)
     except Exception:
         pass
+
+
+def _rgb(hex_: str) -> tuple[int, int, int]:
+    return int(hex_[1:3], 16), int(hex_[3:5], 16), int(hex_[5:7], 16)
+
+
+def _smooth(w: int, h: int, draw: Callable[[ImageDraw.ImageDraw, int], None]) -> ImageTk.PhotoImage:
+    """Anti-aliased shape: draw at 4x, scale down."""
+    k = 4
+    img = Image.new("RGBA", (w * k, h * k), (0, 0, 0, 0))
+    draw(ImageDraw.Draw(img), k)
+    return ImageTk.PhotoImage(img.resize((w, h), Image.LANCZOS))
 
 
 def pretty_keys(spec: str) -> str:
     return "+".join(p.capitalize() if len(p) > 2 else p.upper() for p in spec.lower().split("+"))
 
 
-class HotkeyField(ttk.Entry):
-    """Click, then press the key combination you want."""
+def _spaced(title: str) -> str:
+    """Letter-spaced small caps look for section titles."""
+    return "   ".join(" ".join(word) for word in title.upper().split())
+
+
+# ---- controls ---------------------------------------------------------------
+
+class FlatButton(tk.Label):
+    KINDS = {  # normal, hover, text
+        "primary": (ACCENT, ACCENT_HI, "#ffffff"),
+        "secondary": (CARD_HI, LINE, TEXT),
+        "ghost": (None, CARD_HI, SUB),
+        "link": (None, None, ACCENT_HI),
+        "stop": (STOP_BG, STOP_HI, "#ffd9d3"),
+    }
+
+    def __init__(self, master, text: str, command: Callable[[], None], kind: str = "secondary",
+                 font=F, padx: int = 14, pady: int = 6):
+        self._parent_bg = master.cget("bg")
+        super().__init__(master, text=text, font=font, padx=px(padx), pady=px(pady),
+                         takefocus=1, highlightthickness=px(1), bd=0)
+        self.command = command
+        self.enabled = True
+        self._hover = False
+        self.set_kind(kind)
+        self.bind("<Enter>", lambda e: self._set_hover(True))
+        self.bind("<Leave>", lambda e: self._set_hover(False))
+        self.bind("<ButtonRelease-1>", self._click)
+        self.bind("<space>", self._click)
+        self.bind("<Return>", self._click)
+
+    def set_kind(self, kind: str) -> None:
+        bg, hi, self._fg = self.KINDS[kind]
+        self._link = kind == "link"
+        self._bg = bg or self._parent_bg
+        self._hi = hi or self._bg
+        self._paint()
+
+    def _paint(self) -> None:
+        hot = self._hover and self.enabled
+        font = tkfont.Font(font=self.cget("font")) if self._link else None
+        if font is not None:
+            font.configure(underline=hot)
+            self._link_font = font
+        bg = self._hi if hot else self._bg
+        if not self.enabled and self._bg not in (self._parent_bg,):
+            bg = CARD_HI  # filled buttons go quiet when disabled
+        self.configure(bg=bg, fg=self._fg if self.enabled else MUTED,
+                       highlightbackground=self._parent_bg, highlightcolor=ACCENT,
+                       cursor="hand2" if self.enabled else "arrow",
+                       **({"font": font} if font is not None else {}))
+
+    def _set_hover(self, on: bool) -> None:
+        self._hover = on
+        self._paint()
+
+    def set_enabled(self, on: bool) -> None:
+        if on != self.enabled:
+            self.enabled = on
+            self._paint()
+
+    def _click(self, e=None):
+        if e is not None and str(e.type) == "ButtonRelease":
+            if not (0 <= e.x < self.winfo_width() and 0 <= e.y < self.winfo_height()):
+                return None  # dragged off the button: cancel
+        if self.enabled:
+            self.command()
+        return "break"
+
+
+class Switch(tk.Label):
+    """On/off toggle. ``var`` is a BooleanVar."""
+
+    def __init__(self, master, value: bool):
+        bg = master.cget("bg")
+        super().__init__(master, bg=bg, bd=0, cursor="hand2", takefocus=1,
+                         highlightthickness=px(1), highlightbackground=bg, highlightcolor=ACCENT)
+        self._imgs = {on: _smooth(px(40), px(22), self._drawer(on)) for on in (True, False)}
+        self.var = tk.BooleanVar(value=value)
+        self.var.trace_add("write", lambda *_: self._paint())
+        self._paint()
+        for seq in ("<ButtonRelease-1>", "<space>"):
+            self.bind(seq, self._flip)
+
+    @staticmethod
+    def _drawer(on: bool):
+        def draw(d: ImageDraw.ImageDraw, k: int) -> None:
+            w, h = px(40) * k, px(22) * k
+            d.rounded_rectangle([0, 0, w - 1, h - 1], radius=h // 2, fill=ACCENT if on else LINE)
+            r = h / 2 - 3 * k * _S
+            cx = w - h / 2 if on else h / 2
+            d.ellipse([cx - r, h / 2 - r, cx + r, h / 2 + r], fill="#ffffff" if on else SUB)
+        return draw
+
+    def _paint(self) -> None:
+        self.configure(image=self._imgs[bool(self.var.get())])
+
+    def _flip(self, _e=None):
+        self.var.set(not self.var.get())
+        return "break"
+
+
+class Slider(tk.Canvas):
+    def __init__(self, master, lo: float, hi: float, value: float, step: float,
+                 length: int = 150):
+        bg = master.cget("bg")
+        self.h, self.w = px(24), px(length)
+        super().__init__(master, width=self.w, height=self.h, bg=bg, highlightthickness=0,
+                         takefocus=1, cursor="hand2")
+        self.lo, self.hi, self.step = lo, hi, step
+        self.var = tk.DoubleVar(value=value)
+        d = px(16)
+
+        def knob(ring: str) -> ImageTk.PhotoImage:
+            def draw(dr: ImageDraw.ImageDraw, k: int) -> None:
+                s = d * k
+                dr.ellipse([0, 0, s - 1, s - 1], fill=ring)
+                b = 3 * k * _S
+                dr.ellipse([b, b, s - 1 - b, s - 1 - b], fill="#ffffff")
+            return _smooth(d, d, draw)
+
+        self._knob = {False: knob(ACCENT), True: knob(ACCENT_HI)}
+        self._focused = False
+        self.var.trace_add("write", lambda *_: self._draw())
+        self.bind("<Button-1>", self._mouse)
+        self.bind("<B1-Motion>", self._mouse)
+        self.bind("<Left>", lambda e: self._nudge(-1))
+        self.bind("<Right>", lambda e: self._nudge(1))
+        self.bind("<FocusIn>", lambda e: self._focus(True))
+        self.bind("<FocusOut>", lambda e: self._focus(False))
+        self._draw()
+
+    def _x(self, frac: float) -> float:
+        pad = px(9)
+        return pad + (self.w - 2 * pad) * frac
+
+    def _draw(self) -> None:
+        self.delete("all")
+        frac = (self.var.get() - self.lo) / (self.hi - self.lo)
+        y, x0, x1, fx = self.h / 2, self._x(0), self._x(1), self._x(frac)
+        self.create_line(x0, y, x1, y, fill=LINE, width=px(4), capstyle="round")
+        self.create_line(x0, y, fx, y, fill=ACCENT, width=px(4), capstyle="round")
+        self.create_image(fx, y, image=self._knob[self._focused])
+
+    def _set(self, v: float) -> None:
+        v = round(min(self.hi, max(self.lo, round(v / self.step) * self.step)), 4)
+        if abs(v - self.var.get()) > 1e-9:
+            self.var.set(v)
+
+    def _mouse(self, e) -> None:
+        self.focus_set()
+        frac = (e.x - self._x(0)) / (self._x(1) - self._x(0))
+        self._set(self.lo + frac * (self.hi - self.lo))
+
+    def _nudge(self, d: int):
+        self._set(self.var.get() + d * self.step)
+        return "break"
+
+    def _focus(self, on: bool) -> None:
+        self._focused = on
+        self._draw()
+
+
+class HotkeyField(tk.Entry):
+    """Click, then press the key combination you want. Esc cancels."""
+
+    WAITING = "press keys…"
 
     def __init__(self, master, value: str):
         value = pretty_keys(value)
         self.var = tk.StringVar(value=value)
-        super().__init__(master, textvariable=self.var, width=16)
+        super().__init__(master, textvariable=self.var, width=12, justify="center", font=F_KEY,
+                         bg=FIELD, fg=TEXT, relief="flat", insertwidth=0, cursor="hand2",
+                         highlightthickness=px(1), highlightbackground=LINE, highlightcolor=ACCENT)
         self._before = value
         self.bind("<FocusIn>", self._arm)
         self.bind("<FocusOut>", self._disarm)
@@ -90,25 +270,29 @@ class HotkeyField(ttk.Entry):
 
     def _arm(self, _e=None):
         self._before = self.var.get()
-        self.var.set("press keys…")
+        self.var.set(self.WAITING)
+        self.configure(fg=ACCENT_HI)
 
     def _disarm(self, _e=None):
-        if self.var.get() == "press keys…":
+        if self.var.get() == self.WAITING:
             self.var.set(self._before)
+        self.configure(fg=TEXT)
 
     def _key(self, e):
         name = e.keysym.lower()
         if name in ("control_l", "control_r", "shift_l", "shift_r", "alt_l", "alt_r",
                     "win_l", "win_r", "super_l", "super_r"):
             return "break"
+        if name in ("tab", "iso_left_tab"):
+            return None  # let Tab move on
         if name == "escape":
             self.var.set(self._before)
-            self.master.focus_set()
+            self.winfo_toplevel().focus_set()
             return "break"
         mods = []
         if e.state & 0x4:
             mods.append("ctrl")
-        if e.state & (0x20000 if sys.platform == "win32" else 0x8):
+        if e.state & (0x20000 if WIN else 0x8):
             mods.append("alt")
         if e.state & 0x1:
             mods.append("shift")
@@ -118,234 +302,475 @@ class HotkeyField(ttk.Entry):
             parse_hotkey(spec)
         except ValueError:
             return "break"
-        spec = pretty_keys(spec)
-        self.var.set(spec)
-        self._before = spec
-        self.master.focus_set()
+        self._before = pretty_keys(spec)
+        self.var.set(self._before)
+        self.winfo_toplevel().focus_set()
         return "break"
 
 
+class _Tip:
+    """Small hover tooltip."""
+
+    def __init__(self, widget: tk.Widget, text: str):
+        self.widget, self.text, self.tip = widget, text, None
+        widget.bind("<Enter>", self._show, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+
+    def _show(self, _e=None) -> None:
+        if self.tip is not None:
+            return
+        x = self.widget.winfo_rootx()
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + px(4)
+        self.tip = tk.Toplevel(self.widget)
+        self.tip.overrideredirect(True)
+        self.tip.geometry(f"+{x}+{y}")
+        tk.Label(self.tip, text=self.text, bg=CARD_HI, fg=TEXT, font=F_S, padx=px(8), pady=px(4),
+                 highlightthickness=1, highlightbackground=LINE).pack()
+
+    def _hide(self, _e=None) -> None:
+        if self.tip is not None:
+            self.tip.destroy()
+            self.tip = None
+
+
+def _entry(master, var: tk.StringVar, width: int) -> tk.Entry:
+    return tk.Entry(master, textvariable=var, width=width, font=F, bg=FIELD, fg=TEXT,
+                    insertbackground=TEXT, relief="flat", highlightthickness=px(1),
+                    highlightbackground=LINE, highlightcolor=ACCENT,
+                    selectbackground=ACCENT, selectforeground="#ffffff")
+
+
+def _ago(t: float) -> str:
+    s = max(0.0, time.time() - t)
+    if s < 60:
+        return "just now"
+    if s < 3600:
+        return f"{int(s // 60)} min ago"
+    return time.strftime("at %H:%M", time.localtime(t))
+
+
+# ---- window -------------------------------------------------------------------
+
 class SettingsWindow:
-    """One instance at a time; ``on_save(changes)`` applies them in the app."""
+    """One at a time. ``on_save(changes)`` applies them in the app."""
+
+    COL_W = 372  # logical px per column
 
     def __init__(self, app, root: tk.Tk, logo: Image.Image, on_save: Callable[[dict], None]):
         self.app = app
         self.cfg = app.cfg
+        self.logo = logo.convert("RGBA")
         self.on_save = on_save
+        self._ready = False
         self.win = tk.Toplevel(root, bg=BG)
         self.win.title("Phosphorous")
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self.close)
-        _style(self.win)
-        self._icon = ImageTk.PhotoImage(logo.resize((64, 64), Image.LANCZOS))
+        self._icon = ImageTk.PhotoImage(self.logo.resize((64, 64), Image.LANCZOS))
         self.win.iconphoto(False, self._icon)
-        self._logo = ImageTk.PhotoImage(logo.resize((44, 44), Image.LANCZOS))
+        self._head_logo = ImageTk.PhotoImage(self.logo.resize((px(46), px(46)), Image.LANCZOS))
         self._build()
+        self._ready = True
+        self._sync_dirty()
+        self.refresh()
+        self._tick()
         _dark_titlebar(self.win)
         self.win.update_idletasks()
         w, h = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
-        x = (self.win.winfo_screenwidth() - w) // 2
-        y = (self.win.winfo_screenheight() - h) // 3
+        x = max(0, (self.win.winfo_screenwidth() - w) // 2)
+        y = max(0, (self.win.winfo_screenheight() - h) // 3)
         self.win.geometry(f"+{x}+{y}")
         self.win.lift()
         self.win.attributes("-topmost", True)
         self.win.after(200, lambda: self.win.attributes("-topmost", False))
         self.win.focus_force()
 
-    # ---- layout ---------------------------------------------------------------
-    def _section(self, parent, title: str) -> ttk.Frame:
-        ttk.Label(parent, text=title.upper(), style="Section.TLabel").pack(anchor="w", pady=(14, 6))
-        box = ttk.Frame(parent, style="Panel.TFrame", padding=14)
-        box.pack(fill="x")
-        return box
+    # ---- building blocks ----------------------------------------------------------
+    def _card(self, parent, title: str) -> tk.Frame:
+        tk.Label(parent, text=_spaced(title), bg=BG, fg=MUTED, font=F_SEC).pack(
+            anchor="w", pady=(px(16), px(6)))
+        card = tk.Frame(parent, bg=CARD, highlightthickness=px(1), highlightbackground=LINE)
+        card.pack(fill="x")
+        return card
 
+    def _row(self, card: tk.Frame, title: str, sub: str = "",
+             sub_var: tk.StringVar | None = None) -> tk.Frame:
+        if card.winfo_children():
+            tk.Frame(card, bg=LINE, height=1).pack(fill="x", padx=px(14))
+        row = tk.Frame(card, bg=CARD)
+        row.pack(fill="x", padx=px(14), pady=px(10))
+        left = tk.Frame(row, bg=CARD)
+        left.pack(side="left", fill="x", expand=True)
+        tk.Label(left, text=title, bg=CARD, fg=TEXT, font=F).pack(anchor="w")
+        if sub or sub_var is not None:
+            lbl = tk.Label(left, text=sub, bg=CARD, fg=MUTED, font=F_S, justify="left",
+                           wraplength=px(220))
+            if sub_var is not None:
+                lbl.configure(textvariable=sub_var)
+            lbl.pack(anchor="w")
+        right = tk.Frame(row, bg=CARD)
+        right.pack(side="right")
+        return right
+
+    # ---- layout -------------------------------------------------------------------
     def _build(self) -> None:
-        outer = ttk.Frame(self.win, padding=(22, 18, 22, 18))
+        outer = tk.Frame(self.win, bg=BG, padx=px(22), pady=px(18))
         outer.pack(fill="both", expand=True)
 
-        head = ttk.Frame(outer)
+        # header: logo, name, version ........................ status pill
+        head = tk.Frame(outer, bg=BG)
         head.pack(fill="x")
-        tk.Label(head, image=self._logo, bg=BG).pack(side="left")
-        titles = ttk.Frame(head)
-        titles.pack(side="left", padx=12)
-        ttk.Label(titles, text="Phosphorous", style="Head.TLabel").pack(anchor="w")
-        self.status_lbl = ttk.Label(titles, text="", foreground=MUTED, font=FONT_S)
-        self.status_lbl.pack(anchor="w")
-        self.problem_lbl = ttk.Label(outer, text="", foreground=WARN, font=FONT_S,
-                                     wraplength=440, justify="left")
-        self._refresh_status()
+        tk.Label(head, image=self._head_logo, bg=BG).pack(side="left")
+        names = tk.Frame(head, bg=BG)
+        names.pack(side="left", padx=px(12))
+        tk.Label(names, text="Phosphorous", bg=BG, fg=TEXT, font=F_H).pack(anchor="w")
+        tk.Label(names, text=f"Version {__version__}   ·   saves review screens by question number",
+                 bg=BG, fg=MUTED, font=F_S).pack(anchor="w")
+        self.pill = tk.Label(head, font=F_B, padx=px(12), pady=px(4))
+        self.pill.pack(side="right")
 
-        # -- save folder
-        box = self._section(outer, "Save screenshots to")
+        self.banner = tk.Frame(outer, bg=WARN_BG, highlightthickness=px(1),
+                               highlightbackground="#5a4520")
+        self.banner_lbl = tk.Label(self.banner, bg=WARN_BG, fg=WARN, font=F, justify="left",
+                                   anchor="w", wraplength=px(self.COL_W * 2))
+        self.banner_lbl.pack(fill="x", padx=px(12), pady=px(8))
+
+        self._cols = tk.Frame(outer, bg=BG)
+        self._cols.pack(fill="both")
+        left = tk.Frame(self._cols, bg=BG)
+        right = tk.Frame(self._cols, bg=BG)
+        left.pack(side="left", fill="y", anchor="n")
+        tk.Frame(self._cols, bg=BG, width=px(20)).pack(side="left")
+        right.pack(side="left", fill="y", anchor="n")
+        # fixed column widths so the layout doesn't jump while things change
+        for col in (left, right):
+            tk.Frame(col, bg=BG, width=px(self.COL_W), height=0).pack()
+
+        self._build_watch(left)
+        self._build_folder(left)
+        self._build_shortcuts(left)
+        self._build_indicator(right)
+        self._build_general(right)
+
+        foot = tk.Frame(outer, bg=BG)
+        foot.pack(fill="x", pady=(px(18), 0))
+        self.msg = tk.Label(foot, text="", bg=BG, fg=DANGER, font=F_S)
+        self.msg.pack(side="left")
+        self.save_btn = FlatButton(foot, "Save changes", self._save, kind="primary", font=F_B,
+                                   padx=20)
+        self.save_btn.pack(side="right")
+        FlatButton(foot, "Close", self.close, kind="ghost").pack(side="right", padx=(0, px(8)))
+        self.win.bind("<Escape>", lambda e: self.close())
+        self.win.bind("<Control-s>", lambda e: self._save())
+
+    def _build_watch(self, parent) -> None:
+        card = tk.Frame(parent, bg=CARD, highlightthickness=px(1), highlightbackground=LINE)
+        card.pack(fill="x", pady=(px(16), 0))
+        inner = tk.Frame(card, bg=CARD)
+        inner.pack(fill="x", padx=px(16), pady=px(16))
+        top = tk.Frame(inner, bg=CARD)
+        top.pack(fill="x")
+        self.watch_btn = FlatButton(top, "Start watching", self.app.toggle, kind="primary",
+                                    font=F_BIG, padx=20, pady=9)
+        self.watch_btn.pack(side="left")
+        self.watch_key = tk.Label(top, bg=CARD, fg=MUTED, font=F_KEY)
+        self.watch_key.pack(side="left", padx=px(12))
+        self.activity = tk.Label(inner, bg=CARD, fg=SUB, font=F_S, anchor="w", justify="left",
+                                 wraplength=px(self.COL_W - 40))
+        self.activity.pack(fill="x", pady=(px(12), 0))
+        self.show_last = FlatButton(inner, "Show in folder", self._reveal_last, kind="link",
+                                    font=F_S, padx=0, pady=1)
+
+    def _build_folder(self, parent) -> None:
+        card = self._card(parent, "Save screenshots to")
+        inner = tk.Frame(card, bg=CARD)
+        inner.pack(fill="x", padx=px(14), pady=px(12))
         # first run: suggest Pictures\Phosphorous so it's one click to get going
         self.folder = tk.StringVar(
             value=self.cfg.save_folder or str(winutil.pictures_dir() / "Phosphorous"))
-        row = ttk.Frame(box, style="Panel.TFrame")
-        row.pack(fill="x")
-        ttk.Entry(row, textvariable=self.folder, width=44).pack(side="left", fill="x", expand=True)
-        ttk.Button(row, text="Browse…", command=self._browse).pack(side="left", padx=(8, 0))
-        ttk.Button(row, text="Open", command=self._open_folder).pack(side="left", padx=(6, 0))
+        _entry(inner, self.folder, 30).pack(fill="x", ipady=px(5))
+        btns = tk.Frame(inner, bg=CARD)
+        btns.pack(fill="x", pady=(px(8), 0))
+        FlatButton(btns, "Change…", self._browse, font=F_S, padx=12, pady=4).pack(side="left")
+        FlatButton(btns, "Open", self._open_folder, font=F_S, padx=12, pady=4).pack(
+            side="left", padx=px(6))
+        tk.Label(btns, text="Tip: one folder per test", bg=CARD, fg=MUTED,
+                 font=F_S).pack(side="right")
 
-        # -- shortcuts + naming
-        box = self._section(outer, "Shortcuts & naming")
-        grid = ttk.Frame(box, style="Panel.TFrame")
-        grid.pack(fill="x")
-        ttk.Label(grid, text="Start / stop watching", style="Panel.TLabel").grid(row=0, column=0, sticky="w")
-        self.hk_watch = HotkeyField(grid, self.cfg.hotkey)
-        self.hk_watch.grid(row=0, column=1, sticky="e", pady=3)
-        ttk.Label(grid, text="Capture now", style="Panel.TLabel").grid(row=1, column=0, sticky="w")
-        self.hk_cap = HotkeyField(grid, self.cfg.capture_hotkey)
-        self.hk_cap.grid(row=1, column=1, sticky="e", pady=3)
-        ttk.Label(grid, text="File name", style="Panel.TLabel").grid(row=2, column=0, sticky="w")
+    def _build_shortcuts(self, parent) -> None:
+        card = self._card(parent, "Shortcuts & file name")
+        r = self._row(card, "Start / stop watching", "Saves each new question by itself")
+        self.hk_watch = HotkeyField(r, self.cfg.hotkey)
+        self.hk_watch.pack(ipady=px(4))
+        r = self._row(card, "Capture now", "Saves this screen right away")
+        self.hk_cap = HotkeyField(r, self.cfg.capture_hotkey)
+        self.hk_cap.pack(ipady=px(4))
+        self.name_hint = tk.StringVar()
+        r = self._row(card, "File name", sub_var=self.name_hint)
         self.template = tk.StringVar(value=self.cfg.filename_template)
-        ttk.Entry(grid, textvariable=self.template, width=18).grid(row=2, column=1, sticky="e", pady=3)
-        grid.columnconfigure(0, weight=1)
-        self.preview_lbl = ttk.Label(box, style="Muted.TLabel")
-        self.preview_lbl.pack(anchor="w", pady=(6, 0))
-        ttk.Label(box, style="Muted.TLabel",
-                  text="Click a shortcut box, then press the keys.  Fields: {question} {total} {status}"
-                  ).pack(anchor="w")
-        self.template.trace_add("write", lambda *_: self._update_preview())
-        self._update_preview()
+        name = _entry(r, self.template, 13)
+        name.pack(ipady=px(4))
+        _Tip(name, "Use {question}, {total} and {status}, e.g. Q{question} {status}")
+        self.template.trace_add("write", lambda *_: self._update_name_hint())
+        self._update_name_hint()
 
-        # -- popup
-        box = self._section(outer, "Saved indicator")
-        self.size = tk.IntVar(value=self.cfg.toast_size)
-        self.opacity = tk.DoubleVar(value=self.cfg.toast_opacity)
-        self._slider(box, "Size", self.size, 10, 48, lambda v: f"{int(v)} px")
-        self._slider(box, "Opacity", self.opacity, 0.1, 1.0, lambda v: f"{int(v * 100)} %")
-        ttk.Button(box, text="Preview", command=self._preview_toast).pack(anchor="e", pady=(6, 0))
+    def _build_indicator(self, parent) -> None:
+        card = self._card(parent, "Saved indicator")
+        inner = tk.Frame(card, bg=CARD)
+        inner.pack(fill="x", padx=px(14), pady=px(12))
+        sliders = tk.Frame(inner, bg=CARD)
+        sliders.pack(side="left", fill="x", expand=True)
+        self.size_s = self._slider(sliders, "Size", 12, 64, self.cfg.toast_size, 1,
+                                   lambda v: f"{int(v)} px")
+        self.opacity_s = self._slider(sliders, "Opacity", 0.15, 1.0, self.cfg.toast_opacity, 0.05,
+                                      lambda v: f"{int(round(v * 100))} %")
+        FlatButton(sliders, "Show it on screen", self._preview_toast, font=F_S,
+                   padx=10, pady=4).pack(anchor="w", pady=(px(10), 0))
+        self.pw, self.ph = px(112), px(96)
+        self.preview = tk.Label(inner, bg=CARD, bd=0)
+        self.preview.pack(side="right", padx=(px(10), 0))
+        self._preview_bg = self._make_corner()
+        self._draw_preview()
 
-        # -- system
-        box = self._section(outer, "System")
-        self.autostart = tk.BooleanVar(value=self.cfg.start_with_windows)
-        self.autoupdate = tk.BooleanVar(value=self.cfg.check_for_updates)
-        ttk.Checkbutton(box, text="Start with Windows", variable=self.autostart).pack(anchor="w")
-        ttk.Checkbutton(box, text="Check for updates automatically (once a day, when online)",
-                        variable=self.autoupdate).pack(anchor="w")
-
-        # -- updates
-        box = self._section(outer, "Updates")
-        row = ttk.Frame(box, style="Panel.TFrame")
-        row.pack(fill="x")
-        self.update_lbl = ttk.Label(row, style="Panel.TLabel")
-        self.update_lbl.pack(side="left")
-        self.install_btn = ttk.Button(row, text="Install", style="Accent.TButton",
-                                      command=self.app.install_update)
-        self.check_btn = ttk.Button(row, text="Check now", command=self.app.check_updates_now)
-        self.check_btn.pack(side="right")
-        self.refresh_update()
-
-        # -- footer
-        foot = ttk.Frame(outer)
-        foot.pack(fill="x", pady=(18, 0))
-        self.err = ttk.Label(foot, text="", foreground=WARN, font=FONT_S)
-        self.err.pack(side="left")
-        ttk.Button(foot, text="Save", style="Accent.TButton", command=self._save).pack(side="right")
-        ttk.Button(foot, text="Cancel", command=self.close).pack(side="right", padx=8)
-        self.win.bind("<Escape>", lambda e: self.close())
-
-    def _slider(self, box, label, var, lo, hi, fmt) -> None:
-        row = ttk.Frame(box, style="Panel.TFrame")
-        row.pack(fill="x", pady=2)
-        ttk.Label(row, text=label, style="Panel.TLabel", width=9).pack(side="left")
-        val = ttk.Label(row, text=fmt(var.get()), style="Panel.TLabel", width=7, anchor="e")
-        scale = ttk.Scale(row, from_=lo, to=hi, variable=var, length=300,
-                          command=lambda v: val.configure(text=fmt(float(v))))
-        scale.pack(side="left", fill="x", expand=True, padx=8)
+    def _slider(self, parent, label, lo, hi, value, step, fmt) -> Slider:
+        row = tk.Frame(parent, bg=CARD)
+        row.pack(fill="x", pady=px(2))
+        tk.Label(row, text=label, bg=CARD, fg=TEXT, font=F, width=7, anchor="w").pack(side="left")
+        s = Slider(row, lo, hi, value, step, length=120)
+        s.pack(side="left")
+        val = tk.Label(row, text=fmt(value), bg=CARD, fg=SUB, font=F_S, width=5, anchor="e")
         val.pack(side="left")
 
-    # ---- behaviour ---------------------------------------------------------------
-    def _refresh_status(self) -> None:
+        def changed(*_):
+            val.configure(text=fmt(s.var.get()))
+            self._draw_preview()
+            self._sync_dirty()
+
+        s.var.trace_add("write", changed)
+        return s
+
+    def _build_general(self, parent) -> None:
+        card = self._card(parent, "General")
+        r = self._row(card, "Start with Windows", "Waits in the tray for your shortcut")
+        self.autostart = Switch(r, self.cfg.start_with_windows)
+        self.autostart.pack()
+        r = self._row(card, "Check for updates", "Once a day, only when you're online")
+        self.autoupdate = Switch(r, self.cfg.check_for_updates)
+        self.autoupdate.pack()
+        self.update_text = tk.StringVar()
+        r = self._row(card, "Updates", sub_var=self.update_text)
+        self.check_btn = FlatButton(r, "Check now", self.app.check_updates_now, font=F_S,
+                                    padx=10, pady=4)
+        self.install_btn = FlatButton(r, "Install", self.app.install_update, kind="primary",
+                                      font=(FAMILY, 9, "bold"), padx=12, pady=4)
+        for var in (self.autostart.var, self.autoupdate.var, self.folder, self.template,
+                    self.hk_watch.var, self.hk_cap.var):
+            var.trace_add("write", lambda *_: self._sync_dirty())
+
+    # ---- popup preview: a screen corner with the blip where it will appear ----------
+    def _make_corner(self) -> Image.Image:
+        w, h = self.pw, self.ph
+        img = Image.new("RGB", (w, h))
+        top, bot = _rgb("#2b3d66"), _rgb("#141c33")
+        d = ImageDraw.Draw(img)
+        for y in range(h):  # soft wallpaper gradient
+            t = y / max(1, h - 1)
+            d.line([(0, y), (w, y)], fill=tuple(int(a + (b - a) * t) for a, b in zip(top, bot)))
+        bar = px(14)
+        d.rectangle([0, h - bar, w, h], fill=_rgb("#0b0f1c"))
+        for i, x in enumerate((px(8), px(19), px(30))):  # taskbar icons
+            d.rounded_rectangle([x, h - bar + px(4), x + px(7), h - px(4)], radius=px(2),
+                                fill=_rgb("#3d8bff") if i == 0 else _rgb("#33415f"))
+        for i in range(3):  # clock
+            d.rectangle([w - px(24) + i * px(5), h - bar + px(6), w - px(21) + i * px(5),
+                         h - px(5)], fill=_rgb("#56627f"))
+        return img
+
+    def _draw_preview(self) -> None:
+        if not hasattr(self, "_preview_bg"):
+            return
+        size = max(4, px(self.size_s.var.get()))
+        op = float(self.opacity_s.var.get())
+        img = self._preview_bg.copy().convert("RGBA")
+        orb = self.logo.resize((size, size), Image.LANCZOS)
+        orb.putalpha(orb.getchannel("A").point(lambda a: int(a * op)))
+        margin = max(px(4), size // 2)
+        x = max(0, self.pw - size - margin)
+        y = max(0, self.ph - px(14) - size - margin)
+        img.alpha_composite(orb, (x, y))
+        k = 4  # rounded corners
+        mask = Image.new("L", (self.pw * k, self.ph * k), 0)
+        ImageDraw.Draw(mask).rounded_rectangle([0, 0, self.pw * k - 1, self.ph * k - 1],
+                                               radius=px(8) * k, fill=255)
+        img.putalpha(mask.resize((self.pw, self.ph), Image.LANCZOS))
+        self._preview_img = ImageTk.PhotoImage(img)
+        self.preview.configure(image=self._preview_img)
+
+    # ---- state ----------------------------------------------------------------------
+    def _values(self) -> dict:
+        tmpl = self.template.get().strip() or "Q{question}"
+        return {
+            "save_folder": self.folder.get().strip().strip('"'),
+            "hotkey": self.hk_watch.var.get().lower().replace(" ", ""),
+            "capture_hotkey": self.hk_cap.var.get().lower().replace(" ", ""),
+            "filename_template": tmpl,
+            "manual_filename_template": tmpl,
+            "toast_size": int(self.size_s.var.get()),
+            "toast_opacity": round(float(self.opacity_s.var.get()), 2),
+            "start_with_windows": bool(self.autostart.var.get()),
+            "check_for_updates": bool(self.autoupdate.var.get()),
+        }
+
+    def _dirty(self) -> bool:
+        v = self._values()
+        if HotkeyField.WAITING in (v["hotkey"], v["capture_hotkey"]):
+            v["hotkey"] = v["hotkey"].replace(HotkeyField.WAITING, self.cfg.hotkey)
+            v["capture_hotkey"] = v["capture_hotkey"].replace(HotkeyField.WAITING,
+                                                              self.cfg.capture_hotkey)
+        if v["save_folder"]:
+            v["save_folder"] = str(Path(v["save_folder"]))
+        return v != {k: getattr(self.cfg, k) for k in v}
+
+    def _sync_dirty(self) -> None:
+        if self._ready:
+            self.save_btn.set_enabled(self._dirty())
+            self._say("")
+
+    def _say(self, text: str, good: bool = False) -> None:
+        self.msg.configure(text=text, fg=GOOD if good else DANGER)
+
+    def _tick(self) -> None:
+        """Keep "2 min ago" fresh while the window is open."""
+        if self.exists():
+            self.refresh()
+            self.win.after(20_000, self._tick)
+
+    def refresh(self) -> None:
+        """Live state from the app: watching, activity, problems, updates."""
+        if not self.exists():
+            return
         watching = self.app.watcher.active
-        self.status_lbl.configure(
-            text=f"v{__version__}  ·  {'● Watching' if watching else '○ Idle'}",
-            foreground=GOOD if watching else MUTED)
+        self.pill.configure(text="●  Watching" if watching else "○  Idle",
+                            bg=GOOD_BG if watching else CARD, fg=GOOD if watching else MUTED)
+        self.watch_btn.configure(text="Stop watching" if watching else "Start watching")
+        self.watch_btn.set_kind("stop" if watching else "primary")
+        self.watch_key.configure(text=pretty_keys(self.cfg.hotkey))
+
+        last = getattr(self.app, "last_saved", None)
+        if last is not None:
+            count = getattr(self.app, "session_count", 1)
+            when = _ago(getattr(self.app, "last_saved_at", time.time()))
+            self.activity.configure(fg=SUB, text=(
+                f"Last saved  {Path(last).name}  ·  {when}\n"
+                f"{count} screenshot{'s' if count != 1 else ''} since Phosphorous started"))
+            if not self.show_last.winfo_manager():
+                self.show_last.pack(anchor="w", pady=(px(4), 0))
+        else:
+            self.show_last.pack_forget()
+            self.activity.configure(fg=MUTED, text=(
+                "Watching. Step through the review; each question is saved once."
+                if watching else
+                f"Open the test review, then press {pretty_keys(self.cfg.hotkey)}. "
+                f"Each question is saved once, by itself."))
+
         problem = getattr(self.app, "problem", "")
-        self.problem_lbl.configure(text=f"⚠  {problem}" if problem else "")
-        if problem and not self.problem_lbl.winfo_manager():
-            self.problem_lbl.pack(anchor="w", pady=(10, 0), after=self.status_lbl.master.master)
-        elif not problem:
-            self.problem_lbl.pack_forget()
+        if problem:
+            self.banner_lbl.configure(text=f"⚠   {problem}")
+            if not self.banner.winfo_manager():
+                self.banner.pack(fill="x", pady=(px(14), 0), before=self._cols)
+        else:
+            self.banner.pack_forget()
+        self.refresh_update()
 
     def refresh_update(self) -> None:
-        if not self.win.winfo_exists():
+        if not self.exists():
             return
         st = self.app.update_state
         info = self.app.update_info
-        self.install_btn.pack_forget()
-        if st == "downloading":
-            text = f"Downloading v{info.version}…  {int(self.app.update_progress * 100)} %"
+        if st == "downloading" and info is not None:
+            text = f"Downloading {info.version}…  {int(self.app.update_progress * 100)} %"
         elif info is not None:
-            text = f"Version {info.version} is available  (you have {__version__})"
-            self.install_btn.pack(side="right", padx=(8, 0))
+            text = f"Version {info.version} is ready to install"
         elif st == "checking":
             text = "Checking…"
         elif st == "offline":
-            text = f"You have {__version__}.  Couldn't reach GitHub (offline?)"
+            text = "Couldn't reach GitHub (offline?)"
         elif st == "current":
-            text = f"You have the latest version ({__version__})"
+            text = f"You're up to date ({__version__})"
         else:
-            text = f"You have {__version__}"
-        self.update_lbl.configure(text=text)
-        self.check_btn.state(["disabled"] if st in ("checking", "downloading") else ["!disabled"])
-        self._refresh_status()
+            text = f"You have version {__version__}"
+        show, hide = ((self.install_btn, self.check_btn) if info is not None
+                      else (self.check_btn, self.install_btn))
+        hide.pack_forget()
+        if not show.winfo_manager():
+            show.pack()
+        self.update_text.set(text)
+        self.check_btn.set_enabled(st not in ("checking", "downloading"))
+        self.install_btn.set_enabled(st != "downloading")
 
-    def _update_preview(self) -> None:
-        p = build_path(Path("."), self.template.get() or "Q{question}", "overwrite",
+    def _update_name_hint(self) -> None:
+        p = build_path(Path("."), self.template.get().strip() or "Q{question}", "overwrite",
                        question=16, total=35, status="INCORRECT")
-        self.preview_lbl.configure(text=f"e.g.  {p.name if p else ''}")
+        self.name_hint.set(f"e.g. {p.name if p else ''}")
 
+    # ---- actions --------------------------------------------------------------------
     def _browse(self) -> None:
         from tkinter import filedialog
 
-        d = filedialog.askdirectory(parent=self.win, initialdir=self.folder.get() or str(Path.home()),
-                                    title="Save screenshots to")
+        d = filedialog.askdirectory(parent=self.win, title="Save screenshots to",
+                                    initialdir=self.folder.get() or str(winutil.pictures_dir()))
         if d:
             self.folder.set(str(Path(d)))
 
     def _open_folder(self) -> None:
-        if self.folder.get() and Path(self.folder.get()).is_dir():
-            self.app.open_path(self.folder.get())
+        f = self.folder.get().strip()
+        if f and Path(f).is_dir():
+            self.app.open_path(f)
+        else:
+            self._say("That folder doesn't exist yet. Save first.")
+
+    def _reveal_last(self) -> None:
+        last = getattr(self.app, "last_saved", None)
+        if last is not None and hasattr(self.app, "reveal"):
+            self.app.reveal(Path(last))
 
     def _preview_toast(self) -> None:
-        self.app.preview_toast(int(self.size.get()), round(float(self.opacity.get()), 2))
+        self.app.preview_toast(int(self.size_s.var.get()),
+                               round(float(self.opacity_s.var.get()), 2))
 
     def _save(self) -> None:
-        watch, cap = self.hk_watch.var.get().lower(), self.hk_cap.var.get().lower()
-        for spec in (watch, cap):
+        if not self.save_btn.enabled:
+            return
+        v = self._values()
+        for spec in (v["hotkey"], v["capture_hotkey"]):
             try:
                 parse_hotkey(spec)
             except ValueError:
-                self.err.configure(text=f"“{spec}” isn't a valid shortcut")
+                self._say(f"“{spec}” isn't a valid shortcut")
                 return
-        if watch == cap:
-            self.err.configure(text="The two shortcuts must be different")
+        if v["hotkey"] == v["capture_hotkey"]:
+            self._say("The two shortcuts must be different")
             return
-        folder = self.folder.get().strip().strip('"')
-        if folder:
-            try:
-                Path(folder).mkdir(parents=True, exist_ok=True)
-            except OSError as e:
-                self.err.configure(text=f"Can't use that folder: {e.strerror or e}")
-                return
         try:
-            self.template.get().format(question=1, total=2, status="X")
+            v["filename_template"].format(question=1, total=2, status="X")
         except (KeyError, IndexError, ValueError):
-            self.err.configure(text="File name: use only {question} {total} {status}")
+            self._say("File name: use only {question} {total} {status}")
             return
-        self.on_save({
-            "save_folder": str(Path(folder)) if folder else "",
-            "hotkey": watch,
-            "capture_hotkey": cap,
-            "filename_template": self.template.get() or "Q{question}",
-            "manual_filename_template": self.template.get() or "Q{question}",
-            "toast_size": int(self.size.get()),
-            "toast_opacity": round(float(self.opacity.get()), 2),
-            "start_with_windows": bool(self.autostart.get()),
-            "check_for_updates": bool(self.autoupdate.get()),
-        })
-        self.close()
+        if v["save_folder"]:
+            try:
+                Path(v["save_folder"]).mkdir(parents=True, exist_ok=True)
+            except OSError as e:
+                self._say(f"Can't use that folder: {e.strerror or e}")
+                return
+            v["save_folder"] = str(Path(v["save_folder"]))
+        self.on_save(v)
+        if not self.exists():
+            return
+        self.save_btn.set_enabled(self._dirty())
+        self._say("✓  Saved", good=True)
+        self.win.after(2000, lambda: self.exists() and self.msg.cget("fg") == GOOD
+                       and self._say(""))
+        self.refresh()
 
     def close(self) -> None:
         try:

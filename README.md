@@ -80,9 +80,20 @@ marked as done, so showing it again retries.
 
 ## Settings
 
-The Settings window covers the save folder, both shortcuts (click the box,
-then press the keys), the file name pattern, the saved indicator's size and
-opacity (with a live *Preview*), Start with Windows, and updates.
+Left-click the tray icon, or start Phosphorous again, to open Settings. At
+the top there's a big **Start / Stop watching** button, the last screenshot
+saved (with *Show in folder*), and any problem that needs your attention.
+Below that you'll find:
+
+* the save folder
+* both shortcuts: click the box, then press the keys
+* the file name pattern
+* the saved indicator's size and opacity, with a live preview of the screen
+  corner
+* Start with Windows
+* updates
+
+*Save changes* lights up once you've changed something.
 
 Everything is stored in `%APPDATA%\Phosphorous\config.json`. Some extra keys
 are only there:

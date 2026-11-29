@@ -45,10 +45,13 @@ if ($cmd -ne "`"$exe`"") { Fail "Run entry wrong: $cmd" }
 
 # 3) launching it again opens Settings in the running copy instead of a duplicate
 $before = Count "Settings opened by a second launch"
+$shown = Count "Settings window shown"
 $dup = Start-Process $exe -PassThru
 if (-not $dup.WaitForExit(20000)) { Fail "second instance kept running" }
-Start-Sleep 2
+Start-Sleep 3
 if ((Count "Settings opened by a second launch") -le $before) { Fail "second launch didn't reach the running copy" }
+if ((Count "Settings window shown") -le $shown) { Fail "Settings window failed to open" }
+if ((Count "Handling .* failed") -gt 0) { Fail "an app event raised an error" }
 Write-Host "Second launch -> Settings OK"
 
 # 4) upgrade while it is running: the installer must close it and succeed

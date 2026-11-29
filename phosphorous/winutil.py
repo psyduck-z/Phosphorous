@@ -6,8 +6,11 @@ import ctypes
 import logging
 import os
 import sys
+import threading
+import time
 from ctypes import wintypes
 from pathlib import Path
+from typing import Callable
 
 log = logging.getLogger(__name__)
 IS_WIN = sys.platform == "win32"
@@ -63,6 +66,26 @@ def cursor_pos() -> tuple[int, int] | None:
 
 
 _mutex = None
+MUTEX_NAME = "Local\\Phosphorous.SingleInstance"
+EVENT_SHOW = "Local\\Phosphorous.Show"  # a second launch asks the running copy to show Settings
+EVENT_QUIT = "Local\\Phosphorous.Quit"  # ``Phosphorous.exe --quit`` (installer, scripts)
+
+
+def _kernel32():
+    k = ctypes.windll.kernel32
+    k.CreateMutexW.restype = wintypes.HANDLE
+    k.OpenMutexW.restype = wintypes.HANDLE
+    k.OpenMutexW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+    k.CreateEventW.restype = wintypes.HANDLE
+    k.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+    k.OpenEventW.restype = wintypes.HANDLE
+    k.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+    k.SetEvent.argtypes = [wintypes.HANDLE]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    k.WaitForMultipleObjects.restype = wintypes.DWORD
+    k.WaitForMultipleObjects.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE),
+                                         wintypes.BOOL, wintypes.DWORD]
+    return k
 
 
 def single_instance() -> bool:
@@ -70,10 +93,98 @@ def single_instance() -> bool:
     global _mutex
     if not IS_WIN:
         return True
-    kernel32 = ctypes.windll.kernel32
-    kernel32.CreateMutexW.restype = wintypes.HANDLE
-    _mutex = kernel32.CreateMutexW(None, False, "Local\\Phosphorous.SingleInstance")
-    return kernel32.GetLastError() != 183  # ERROR_ALREADY_EXISTS
+    k = _kernel32()
+    _mutex = k.CreateMutexW(None, False, MUTEX_NAME)
+    return k.GetLastError() != 183  # ERROR_ALREADY_EXISTS
+
+
+def instance_running() -> bool:
+    if not IS_WIN:
+        return False
+    k = _kernel32()
+    h = k.OpenMutexW(0x00100000, False, MUTEX_NAME)  # SYNCHRONIZE
+    if h:
+        k.CloseHandle(h)
+    return bool(h)
+
+
+def signal_instance(name: str, retries: int = 20) -> bool:
+    """Set one of the running copy's named events. True if it was delivered."""
+    if not IS_WIN:
+        return False
+    k = _kernel32()
+    for _ in range(retries):  # the running copy may still be starting up
+        h = k.OpenEventW(0x0002, False, name)  # EVENT_MODIFY_STATE
+        if h:
+            try:
+                return bool(k.SetEvent(h))
+            finally:
+                k.CloseHandle(h)
+        time.sleep(0.25)
+    return False
+
+
+def listen_for_signals(callbacks: dict[str, Callable[[], None]]) -> None:
+    """Create the named events and call back (on a daemon thread) when one is set."""
+    if not IS_WIN or not callbacks:
+        return
+    k = _kernel32()
+    names = list(callbacks)
+    handles = (wintypes.HANDLE * len(names))(*[k.CreateEventW(None, False, False, n) for n in names])
+
+    def loop() -> None:
+        while True:
+            r = k.WaitForMultipleObjects(len(names), handles, False, 0xFFFFFFFF)
+            if r >= len(names):
+                log.error("Signal wait failed (%s)", r)
+                return
+            try:
+                callbacks[names[r]]()
+            except Exception:
+                log.exception("Signal handler failed")
+
+    threading.Thread(target=loop, name="phosphorous-signals", daemon=True).start()
+
+
+def pictures_dir() -> Path:
+    """The user's Pictures folder (follows OneDrive / moved folders)."""
+    if IS_WIN:
+        try:
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion"
+                                r"\Explorer\User Shell Folders") as k:
+                p = Path(os.path.expandvars(winreg.QueryValueEx(k, "My Pictures")[0]))
+            if p.is_dir():
+                return p
+        except OSError:
+            pass
+    p = Path.home() / "Pictures"
+    return p if p.is_dir() else Path.home()
+
+
+# Same AppId as installer/Phosphorous.iss. After a self-update, keep the
+# version shown in Settings > Apps in step with what is really installed.
+UNINSTALL_KEY = (r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+                 r"\{9FFB98C1-DAF4-4E24-BCC5-F76DBFB38C46}_is1")
+
+
+def sync_installed_version(app_dir: Path, version: str) -> None:
+    if not IS_WIN or not getattr(sys, "frozen", False):
+        return
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY, 0,
+                            winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as k:
+            loc = winreg.QueryValueEx(k, "InstallLocation")[0]
+            if Path(loc).resolve() != app_dir.resolve():
+                return
+            if winreg.QueryValueEx(k, "DisplayVersion")[0] != version:
+                winreg.SetValueEx(k, "DisplayVersion", 0, winreg.REG_SZ, version)
+                log.info("Installed version updated to %s", version)
+    except OSError:
+        pass  # not installed with the installer (zip copy)
 
 
 GWL_EXSTYLE = -20

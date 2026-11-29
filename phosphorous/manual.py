@@ -82,13 +82,15 @@ class ManualCapturer(threading.Thread):
 
     def __init__(self, cfg, detector, grabber_factory: Callable,
                  on_done: Callable[[ManualResult], None],
-                 on_question_saved: Callable[[int], None] = lambda q: None):
+                 on_question_saved: Callable[[int], None] = lambda q: None,
+                 on_error: Callable[[str], None] = lambda m: None):
         super().__init__(name="phosphorous-manual", daemon=True)
         self.cfg = cfg
         self.detector = detector
         self.grabber_factory = grabber_factory
         self.on_done = on_done
         self.on_question_saved = on_question_saved
+        self.on_error = on_error
         self.q: queue.Queue = queue.Queue()
 
     def request(self, folder: Path, cursor: tuple[int, int] | None = None) -> None:
@@ -110,6 +112,10 @@ class ManualCapturer(threading.Thread):
                 if res.detection is not None:
                     self.on_question_saved(res.detection.question)
                 self.on_done(res)
-            except Exception:
+            except OSError as e:
                 log.exception("Manual capture failed")
+                self.on_error(f"Can't save to {job[0]}: {e.strerror or e}")
+            except Exception as e:
+                log.exception("Manual capture failed")
+                self.on_error(f"Capture failed: {e}")
                 grabber = None

@@ -275,3 +275,49 @@ def test_manual_capture_stops_watcher_duplicate(tmp_path):
     w, g, _ = make_watcher(tmp_path)
     w.mark_saved(16)
     assert run(w, g, ["Q16", "Q16", "Q17", "Q17"]) == ["Q17.png"]
+
+
+# ---- problems are reported, not swallowed ------------------------------------
+
+def test_failed_save_is_reported_and_retried(tmp_path, monkeypatch):
+    import phosphorous.watcher as wmod
+
+    w, g, _ = make_watcher(tmp_path)
+    errors = []
+    w.on_error = errors.append
+    real = wmod.save_png
+
+    def broken(img, path):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(wmod, "save_png", broken)
+    assert run(w, g, ["Q7", "Q7"]) == []
+    assert errors and "Access is denied" in errors[0]
+    monkeypatch.setattr(wmod, "save_png", real)
+    # not marked as done: showing the page again saves it
+    assert run(w, g, ["desktop", "Q7", "Q7"]) == ["Q7.png"]
+
+
+def test_manual_capture_reports_save_errors(tmp_path, monkeypatch):
+    import phosphorous.manual as mmod
+    from phosphorous.manual import ManualCapturer
+
+    g = MultiGrabber(["exam"])
+    errors, done = [], []
+    mc = ManualCapturer(Config(), LabelDetector(g, {"exam": (3, "")}), lambda: g,
+                        on_done=done.append, on_error=errors.append)
+    monkeypatch.setattr(mmod, "save_png", lambda img, p: (_ for _ in ()).throw(OSError(28, "No space")))
+    mc.start()
+    mc.request(tmp_path)
+    mc.stop()
+    mc.join(5)
+    assert done == [] and errors and "No space" in errors[0]
+
+
+def test_hotkey_errors_are_collected():
+    from phosphorous.hotkey import HotkeyListener
+
+    seen = []
+    h = HotkeyListener([], on_error=seen.append)
+    h.on_error("Ctrl+F2 is already used by another program")
+    assert h.errors == seen == ["Ctrl+F2 is already used by another program"]

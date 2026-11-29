@@ -195,6 +195,15 @@ def can_self_update() -> bool:
     return sys.platform == "win32" and bool(getattr(sys, "frozen", False))
 
 
+def writable(folder: Path) -> bool:
+    """Can we replace files here? (not e.g. C:\\Program Files without admin)"""
+    try:
+        with tempfile.TemporaryFile(dir=folder):
+            return True
+    except OSError:
+        return False
+
+
 def app_dir() -> Path:
     return Path(sys.executable).resolve().parent
 

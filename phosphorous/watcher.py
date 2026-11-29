@@ -70,12 +70,14 @@ class Session:
 class Watcher(threading.Thread):
     def __init__(self, cfg, detector, grabber_factory: Callable,
                  on_saved: Callable[[SavedEvent], None] | None = None,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic,
+                 on_error: Callable[[str], None] | None = None):
         super().__init__(name="phosphorous-watcher", daemon=True)
         self.cfg = cfg
         self.detector = detector
         self.grabber_factory = grabber_factory
         self.on_saved = on_saved or (lambda e: None)
+        self.on_error = on_error or (lambda m: None)
         self.clock = clock
         self._active = threading.Event()
         self._stop = threading.Event()
@@ -188,11 +190,18 @@ class Watcher(threading.Thread):
             frame = self.grabber.grab(self.grabber.all_monitors())
         path = build_path(session.folder, self.cfg.filename_template, self.cfg.if_exists,
                           question=det.question, total=det.total or "", status=det.status)
-        session.saved.add(det.question)
         if path is None:
+            session.saved.add(det.question)
             log.info("Q%s already exists, skipped", det.question)
             return None
-        save_png(frame, path)
+        try:
+            save_png(frame, path)
+        except OSError as e:  # folder gone, drive unplugged, disk full, no permission...
+            # not marked as saved: it is tried again when the page is shown again
+            log.error("Could not save %s: %s", path, e)
+            self.on_error(f"Can't save to {session.folder}: {e.strerror or e}")
+            return None
+        session.saved.add(det.question)
         log.info("Saved %s (Q%s %s, conf %.2f)", path, det.question, det.status, det.confidence)
         ev = SavedEvent(path, det)
         try:

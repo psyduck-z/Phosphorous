@@ -34,13 +34,25 @@ jobs:
       - name: Build exe
         run: pyinstaller --noconfirm Phosphorous.spec
 
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          choco upgrade innosetup -y --no-progress | Select-Object -Last 3
+          $iscc = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe", "$env:ProgramFiles\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $iscc) { throw "Inno Setup not found" }
+          $ver = python -c "import phosphorous; print(phosphorous.__version__)"
+          & $iscc.FullName /Qp "/DAppVer=$ver" installer\Phosphorous.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          Get-Item dist\Phosphorous-Setup.exe | Format-Table Name, Length
+
       - name: Cut network for the app and Python (firewall)
         shell: pwsh
         run: |
           Set-NetFirewallProfile -All -Enabled True
           $exe = (Resolve-Path dist\Phosphorous\Phosphorous.exe).Path
           $py = (Get-Command python).Source
-          foreach ($prog in @($exe, $py)) {
+          $installed = "$env:LOCALAPPDATA\Programs\Phosphorous\Phosphorous.exe"  # where the installer puts it
+          foreach ($prog in @($exe, $py, $installed)) {
             New-NetFirewallRule -DisplayName "offline-test $prog" -Direction Outbound -Program $prog -Action Block | Out-Null
           }
           # prove the block is real: Python must not be able to reach the internet
@@ -103,6 +115,10 @@ jobs:
         shell: pwsh
         run: pwsh tools/ci_update_test.ps1 -Dist dist\Phosphorous
 
+      - name: Installer - install, upgrade, quit, uninstall (OFFLINE)
+        shell: pwsh
+        run: pwsh tools/ci_installer_test.ps1 -Setup dist\Phosphorous-Setup.exe
+
       - name: Restore network
         if: always()
         shell: pwsh
@@ -123,5 +139,5 @@ jobs:
           $ver = python -c "import phosphorous; print(phosphorous.__version__)"
           gh release view "v$ver" *> $null
           if ($LASTEXITCODE -eq 0) { Write-Host "v$ver already released - nothing to publish"; exit 0 }
-          gh release create "v$ver" Phosphorous-windows.zip --target $env:GITHUB_SHA `
+          gh release create "v$ver" dist\Phosphorous-Setup.exe Phosphorous-windows.zip --target $env:GITHUB_SHA `
             --title "Phosphorous $ver" --generate-notes --latest

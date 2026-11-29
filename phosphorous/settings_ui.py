@@ -11,7 +11,7 @@ from typing import Callable
 
 from PIL import Image, ImageTk
 
-from . import __version__
+from . import __version__, winutil
 from .capture import build_path
 from .hotkey import parse_hotkey
 
@@ -171,11 +171,15 @@ class SettingsWindow:
         ttk.Label(titles, text="Phosphorous", style="Head.TLabel").pack(anchor="w")
         self.status_lbl = ttk.Label(titles, text="", foreground=MUTED, font=FONT_S)
         self.status_lbl.pack(anchor="w")
+        self.problem_lbl = ttk.Label(outer, text="", foreground=WARN, font=FONT_S,
+                                     wraplength=440, justify="left")
         self._refresh_status()
 
         # -- save folder
         box = self._section(outer, "Save screenshots to")
-        self.folder = tk.StringVar(value=self.cfg.save_folder)
+        # first run: suggest Pictures\Phosphorous so it's one click to get going
+        self.folder = tk.StringVar(
+            value=self.cfg.save_folder or str(winutil.pictures_dir() / "Phosphorous"))
         row = ttk.Frame(box, style="Panel.TFrame")
         row.pack(fill="x")
         ttk.Entry(row, textvariable=self.folder, width=44).pack(side="left", fill="x", expand=True)
@@ -257,6 +261,12 @@ class SettingsWindow:
         self.status_lbl.configure(
             text=f"v{__version__}  ·  {'● Watching' if watching else '○ Idle'}",
             foreground=GOOD if watching else MUTED)
+        problem = getattr(self.app, "problem", "")
+        self.problem_lbl.configure(text=f"⚠  {problem}" if problem else "")
+        if problem and not self.problem_lbl.winfo_manager():
+            self.problem_lbl.pack(anchor="w", pady=(10, 0), after=self.status_lbl.master.master)
+        elif not problem:
+            self.problem_lbl.pack_forget()
 
     def refresh_update(self) -> None:
         if not self.win.winfo_exists():
@@ -312,13 +322,20 @@ class SettingsWindow:
         if watch == cap:
             self.err.configure(text="The two shortcuts must be different")
             return
+        folder = self.folder.get().strip().strip('"')
+        if folder:
+            try:
+                Path(folder).mkdir(parents=True, exist_ok=True)
+            except OSError as e:
+                self.err.configure(text=f"Can't use that folder: {e.strerror or e}")
+                return
         try:
             self.template.get().format(question=1, total=2, status="X")
         except (KeyError, IndexError, ValueError):
             self.err.configure(text="File name: use only {question} {total} {status}")
             return
         self.on_save({
-            "save_folder": self.folder.get().strip(),
+            "save_folder": str(Path(folder)) if folder else "",
             "hotkey": watch,
             "capture_hotkey": cap,
             "filename_template": self.template.get() or "Q{question}",

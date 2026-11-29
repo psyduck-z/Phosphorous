@@ -15,16 +15,31 @@ doesn't take focus, and is left out of the screenshots themselves.
 
 ## Install
 
-1. Download `Phosphorous-windows.zip` from the
+1. Download **`Phosphorous-Setup.exe`** from the
    [latest release](https://github.com/psyduck-z/Phosphorous/releases/latest).
-2. Unzip it somewhere permanent, e.g. `%LOCALAPPDATA%\Programs\Phosphorous`.
-3. Run `Phosphorous.exe`. The app isn't code-signed, so Windows SmartScreen may
-   warn you the first time: click *More info*, then *Run anyway*.
+2. Run it and click **Install**. No admin rights are needed. It installs for
+   your user only, into `%LOCALAPPDATA%\Programs\Phosphorous`, and adds
+   Phosphorous to the Start menu.
+3. The app isn't code-signed, so Windows SmartScreen may warn you the first
+   time: click *More info*, then *Run anyway*.
+
+Upgrading from an older copy? Just run the new Setup. It closes the running
+Phosphorous first, and your settings are kept. If you used the old zip, you
+can delete that folder afterwards.
+
+To uninstall: open *Settings → Apps → Installed apps → Phosphorous →
+Uninstall*. Your settings in `%APPDATA%\Phosphorous` stay unless you delete
+them.
+
+**Portable instead:** `Phosphorous-windows.zip` from the same release works
+without installing. Unzip it somewhere permanent, not straight from inside the
+zip, and run `Phosphorous.exe`.
 
 ## Using it
 
-1. On first run, Settings opens. Choose where screenshots are saved. The tray
-   icon is grey while idle.
+1. On first run, Settings opens with `Pictures\Phosphorous` suggested as the
+   save folder. Change it if you like, then click **Save**. The tray icon is
+   grey while idle.
 2. Press **Ctrl+F2**. The tray icon lights up and watching starts.
 3. Step through the review questions. Each new question is saved once.
 4. Press **Ctrl+F2** again to stop.
@@ -38,7 +53,14 @@ re-save a question you've already captured with Ctrl+F3.
 
 **Tray:** left-click opens Settings. Right-click for watching, capture now,
 open save folder, Settings, *Update to …* (when an update is available) and
-Quit.
+Quit. You can't find the tray icon? Just start Phosphorous again from the
+Start menu. The running copy opens its Settings, so you never get two copies.
+
+**If something's wrong,** you get the same tiny blip but **red** instead of
+blue. This happens when, for example, the save folder is on a drive that was
+unplugged, or another program already uses your shortcut. Hover over the tray
+icon or open Settings to see the reason. A question that failed to save isn't
+marked as done, so showing it again retries.
 
 ### How it decides when to take the photo
 
@@ -110,11 +132,11 @@ push to `main`. CI tests and builds it, then publishes release `vX.Y.Z`.
 * **Starts with Windows** (on by default). It adds a per-user startup entry
   (no admin needed) and re-points it on every launch, so moving the folder is
   fine. Starting with Windows turns on the tray app only. Watching still starts
-  with Ctrl+F2. To turn it off, untick *Start with Windows* in the tray menu.
-* **Unzip first.** If you run the exe straight from inside the zip, Windows
-  runs a temporary copy, so Phosphorous won't register that copy for startup.
-  Put the `Phosphorous` folder somewhere permanent, e.g.
-  `%LOCALAPPDATA%\Programs\Phosphorous`.
+  with Ctrl+F2. To turn it off, untick *Start with Windows* in Settings.
+* **Zip users: unzip first.** If you run the exe straight from inside the zip,
+  Windows runs a temporary copy, so Phosphorous won't register that copy for
+  startup. The installer avoids this.
+* `Phosphorous.exe --quit` closes a running copy, which is handy for scripts.
 
 ## The model and accuracy
 
@@ -161,7 +183,8 @@ GitHub Actions (`.github/workflows/build.yml`) does the following on every push
 to `main`:
 
 1. runs the unit tests and the accuracy gate on Windows
-2. builds the exe with PyInstaller
+2. builds the exe with PyInstaller and the installer with Inno Setup
+   (`installer/Phosphorous.iss`)
 3. firewall-blocks the exe and Python, and proves the block works
 4. offline, it runs:
    * the accuracy gate
@@ -169,13 +192,15 @@ to `main`:
    * a sign-in style launch
    * real Ctrl+F3 / Ctrl+F2 key presses on synthetic pages
    * a self-update file swap
-5. publishes release `vX.Y.Z` when the version is new
+   * the installer: install, a second launch, an upgrade over a running copy,
+     `--quit`, and uninstall
+5. publishes release `vX.Y.Z` (Setup + zip) when the version is new
 
 Locally on Windows (Python 3.12):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1
-# -> dist\Phosphorous\Phosphorous.exe
+# -> dist\Phosphorous\Phosphorous.exe (+ dist\Phosphorous-Setup.exe if Inno Setup 6 is installed)
 ```
 
 Dev run: `pip install -r requirements-dev.txt`, then `python -m phosphorous`.

@@ -49,6 +49,8 @@ class Toast:
             "saved": colour,
             "on": colour,
             "off": ImageTk.PhotoImage(_prepare(_grey_rgba(logo), self.size)),
+            # something went wrong (couldn't save, shortcut taken): same blip, ember red
+            "fail": ImageTk.PhotoImage(_prepare(_tint_rgba(logo, (255, 92, 72)), self.size)),
         }
 
         self.win = tk.Toplevel(root)
@@ -86,6 +88,8 @@ class Toast:
             self.root.after_cancel(self._job)
         self._place()
         peak = self.opacity * (0.7 if variant == "off" else 1.0)
+        if variant == "fail":  # must be noticeable, still small and silent
+            peak = max(peak, 0.6)
         self._fade(peak, 140, then=lambda: self._hold())
 
     def _hold(self) -> None:
@@ -116,3 +120,12 @@ def _grey_rgba(img: Image.Image) -> Image.Image:
     g = ImageOps.grayscale(img.convert("RGB")).convert("RGBA")
     g.putalpha(a)
     return g
+
+
+def _tint_rgba(img: Image.Image, rgb: tuple[int, int, int]) -> Image.Image:
+    a = img.getchannel("A")
+    g = ImageOps.grayscale(img.convert("RGB"))
+    t = ImageOps.colorize(g, black=(0, 0, 0), white=rgb, mid=tuple(c // 2 + 40 for c in rgb))
+    t = t.convert("RGBA")
+    t.putalpha(a)
+    return t

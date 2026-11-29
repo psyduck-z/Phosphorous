@@ -53,13 +53,19 @@ class HotkeyListener(threading.Thread):
                  on_error: Callable[[str], None] | None = None):
         super().__init__(name="phosphorous-hotkey", daemon=True)
         self.bindings = bindings
-        self.on_error = on_error or (lambda m: None)
+        self._on_error = on_error or (lambda m: None)
+        self.errors: list[str] = []
         self._tid = 0
         self.registered = threading.Event()
+
+    def on_error(self, msg: str) -> None:
+        self.errors.append(msg)
+        self._on_error(msg)
 
     def run(self) -> None:
         if sys.platform != "win32":
             self.on_error("Global hotkeys are only supported on Windows")
+            self.registered.set()
             return
         user32 = ctypes.windll.user32
         kernel32 = ctypes.windll.kernel32
@@ -74,7 +80,7 @@ class HotkeyListener(threading.Thread):
                 self.on_error(f"Bad hotkey {spec!r}: {e}")
                 continue
             if not user32.RegisterHotKey(None, hk_id, mods | MOD_NOREPEAT, vk):
-                self.on_error(f"{spec} is already used by another program")
+                self.on_error(f"{_pretty(spec)} is already used by another program")
                 continue
             callbacks[hk_id] = cb
             log.info("Hotkey %s registered", spec)
@@ -94,3 +100,8 @@ class HotkeyListener(threading.Thread):
     def stop(self) -> None:
         if self._tid and sys.platform == "win32":
             ctypes.windll.user32.PostThreadMessageW(self._tid, WM_QUIT, 0, 0)
+
+
+def _pretty(spec: str) -> str:
+    return "+".join(p.capitalize() if len(p) > 2 else p.upper()
+                    for p in spec.replace(" ", "").split("+"))

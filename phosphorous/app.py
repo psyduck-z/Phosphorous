@@ -58,9 +58,9 @@ def load_logo() -> Image.Image:
 
 
 class App:
-    def __init__(self) -> None:
+    def __init__(self, q: queue.Queue | None = None) -> None:
         self.cfg = Config.load()
-        self.q: queue.Queue = queue.Queue()
+        self.q: queue.Queue = q or queue.Queue()
         self.logo = load_logo()
         self.logo_idle = ImageOps.grayscale(self.logo.convert("RGB")).convert("RGBA")
         self.logo_idle.putalpha(self.logo.getchannel("A").point(lambda a: int(a * 0.6)))
@@ -80,18 +80,27 @@ class App:
 
         from .capture import ScreenGrabber
 
+        save_error = lambda m: self.q.put(("save_error", m))  # noqa: E731
         self.watcher = Watcher(self.cfg, self.detector, ScreenGrabber,
-                               on_saved=lambda e: self.q.put(("saved", e)))
+                               on_saved=lambda e: self.q.put(("saved", e)), on_error=save_error)
         self.manual = ManualCapturer(self.cfg, self.detector, ScreenGrabber,
                                      on_done=lambda r: self.q.put(("saved", r)),
-                                     on_question_saved=self.watcher.mark_saved)
+                                     on_question_saved=self.watcher.mark_saved,
+                                     on_error=save_error)
         self.hotkey = self._make_hotkeys()
         self.settings_win = None
         self.update_info: updater.UpdateInfo | None = None
         self.update_state = "idle"  # idle|checking|current|offline|downloading|failed
         self.update_progress = 0.0
-        self.problem = ""
+        self.hotkey_problem = ""
+        self.save_problem = ""
+        self._last_fail_toast = 0.0
+        self._problem_shown = False
         self.tray = self._build_tray()
+
+    @property
+    def problem(self) -> str:
+        return self.hotkey_problem or self.save_problem
 
     def _make_hotkeys(self) -> HotkeyListener:
         return HotkeyListener(
@@ -111,6 +120,8 @@ class App:
         menu = Menu(
             Item(lambda i: f"Phosphorous {__version__}  ·  "
                            f"{'Watching' if self.watcher.active else 'Idle'}", None, enabled=False),
+            Item(lambda i: f"⚠ {self.problem}", post("settings"),
+                 visible=lambda i: bool(self.problem)),
             Menu.SEPARATOR,
             Item(lambda i: f"Watching\t{_keys(self.cfg.hotkey)}", post("toggle"),
                  checked=lambda i: self.watcher.active),
@@ -176,7 +187,8 @@ class App:
         host = self._host()
         try:
             folder = filedialog.askdirectory(parent=host, title="Phosphorous - save screenshots to",
-                                             initialdir=self.cfg.save_folder or str(Path.home()),
+                                             initialdir=self.cfg.save_folder
+                                             or str(winutil.pictures_dir()),
                                              mustexist=False)
         finally:
             host.destroy()
@@ -256,12 +268,18 @@ class App:
         self.cfg.save()
         if folder and folder != old["save_folder"]:
             self._set_folder(folder)
-        if (self.cfg.hotkey, self.cfg.capture_hotkey) != (old["hotkey"], old["capture_hotkey"]):
-            self.problem = ""
+        if (self.cfg.hotkey, self.cfg.capture_hotkey) != (old["hotkey"], old["capture_hotkey"]) \
+                or self.hotkey_problem:
+            self.hotkey_problem = ""
             self.hotkey.stop()
             self.hotkey.join(timeout=2)
             self.hotkey = self._make_hotkeys()
             self.hotkey.start()
+            # tell the user right away if the new shortcut can't be used
+            if self.hotkey.registered.wait(2.0) and self.hotkey.errors:
+                self.hotkey_problem = self.hotkey.errors[0]
+                self.tell("Phosphorous", "\n".join(self.hotkey.errors)
+                          + "\n\nPick a different shortcut in Settings.")
         if (self.cfg.toast_size, self.cfg.toast_opacity) != (old["toast_size"], old["toast_opacity"]):
             self.toast.win.destroy()
             self.toast = self._Toast(self.root, self.logo, self.cfg.toast_size,
@@ -308,6 +326,11 @@ class App:
         if not updater.can_self_update():
             self.tell("Phosphorous", "This copy runs from source. Update it with:  git pull")
             return
+        if not updater.writable(updater.app_dir()):
+            self.tell("Phosphorous", f"Phosphorous can't update itself in\n{updater.app_dir()}\n\n"
+                      "Download Phosphorous-Setup.exe from the release page that opens now.")
+            _open(info.page or f"https://github.com/{self.cfg.update_repo}/releases/latest")
+            return
         notes = f"\n\n{info.notes[:600]}" if info.notes else ""
         if not self.ask("Update Phosphorous",
                         f"Install version {info.version}? (you have {__version__})\n\n"
@@ -351,6 +374,16 @@ class App:
                     self.toggle()
                 elif kind == "saved":
                     self.toast.show("saved")
+                    if self.save_problem:
+                        self.save_problem = ""
+                        self._refresh_tray()
+                elif kind == "save_error":
+                    self.save_problem = payload
+                    self._fail_toast()
+                    self._refresh_tray()
+                elif kind == "show":  # Phosphorous.exe was started again
+                    log.info("Settings opened by a second launch")
+                    self.open_settings()
                 elif kind == "capture":
                     if payload is None:  # from the tray menu: let the menu close first
                         self.root.after(350, self.capture)
@@ -382,10 +415,14 @@ class App:
                     self.update_state = "failed"
                     self._refresh_tray()
                     self.tell("Phosphorous", f"The update couldn't be downloaded:\n{payload}")
-                elif kind == "error":
+                elif kind == "error":  # a shortcut couldn't be registered
                     log.error(payload)
-                    self.problem = payload
+                    self.hotkey_problem = payload
+                    self._fail_toast()
                     self._refresh_tray()
+                    if not self._problem_shown:  # Settings says what's wrong + lets you fix it
+                        self._problem_shown = True
+                        self.open_settings()
                 elif kind == "quit":
                     self.quit()
                     return
@@ -393,9 +430,17 @@ class App:
             pass
         self.root.after(80, self._pump)
 
+    def _fail_toast(self) -> None:
+        now = time.monotonic()
+        if now - self._last_fail_toast > 8:
+            self._last_fail_toast = now
+            self.toast.show("fail")
+
     def run(self, show_settings: bool = False) -> None:
         self._stopping = False
         updater.cleanup_old_files()
+        if updater.can_self_update():
+            winutil.sync_installed_version(updater.app_dir(), __version__)
         self.sync_autostart()
         self.watcher.start()
         self.manual.start()
@@ -499,6 +544,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--selftest", nargs="*", metavar="IMAGE",
                     help="check OCR/screen/popup/tray and exit")
     ap.add_argument("--settings", action="store_true", help="open the Settings window on start")
+    ap.add_argument("--quit", action="store_true", help="close the running Phosphorous and exit")
     ap.add_argument("--version", action="version", version=__version__)
     args = ap.parse_args(argv)
 
@@ -511,11 +557,36 @@ def main(argv: list[str] | None = None) -> int:
     setup_logging()
     if args.selftest is not None:
         return selftest(args.selftest)
+    if args.quit:
+        return quit_running()
     if not winutil.single_instance():
-        log.info("Already running")
+        # Started again (Start menu, double-click): bring up the running copy's Settings.
+        delivered = winutil.signal_instance(winutil.EVENT_SHOW)
+        log.info("Already running%s", "; asked it to show Settings" if delivered else "")
         return 0
-    App().run(show_settings=args.settings)
-    return 0
+    q: queue.Queue = queue.Queue()
+    winutil.listen_for_signals({winutil.EVENT_SHOW: lambda: q.put(("show", None)),
+                                winutil.EVENT_QUIT: lambda: q.put(("quit", None))})
+    App(q).run(show_settings=args.settings)
+    log.info("Stopped")
+    logging.shutdown()
+    os._exit(0)  # don't let a stray library thread keep the process alive
+
+
+def quit_running(timeout: float = 15.0) -> int:
+    if not winutil.instance_running():
+        return 0
+    if not winutil.signal_instance(winutil.EVENT_QUIT):
+        log.error("--quit: could not reach the running copy")
+        return 1
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if not winutil.instance_running():
+            log.info("--quit: closed")
+            return 0
+        time.sleep(0.2)
+    log.error("--quit: still running after %ss", timeout)
+    return 1
 
 
 if __name__ == "__main__":

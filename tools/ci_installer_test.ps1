@@ -64,7 +64,9 @@ Write-Host "Upgrade over running copy OK"
 #     /launch=1 closes the running copy and starts the new one by itself
 $app = Start-App
 $before = Count "ready \(hotkey"
-$p = Start-Process $Setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/launch=1" -Wait -PassThru
+# (-Wait would also wait for the app the installer starts: wait for the installer only)
+$p = Start-Process $Setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/launch=1" -PassThru
+if (-not $p.WaitForExit(120000)) { throw "silent setup didn't finish" }
 if ($p.ExitCode -ne 0) { throw "silent setup failed ($($p.ExitCode))" }
 if (-not $app.WaitForExit(5000)) { Fail "installer did not close the running app" }
 for ($i = 0; $i -lt 60 -and (Count "ready \(hotkey") -le $before; $i++) { Start-Sleep 1 }

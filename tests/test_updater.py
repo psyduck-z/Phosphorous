@@ -184,3 +184,9 @@ def test_old_name_bridge_zip_is_ignored():
     rel = {"tag_name": "v0.7.0", "body": "", "html_url": "https://x", "assets": [old, new]}
     assert updater.pick_update(rel, "0.6.0").url == "https://x/new.zip"
     assert updater.pick_update({**rel, "assets": [old]}, "0.6.0") is None
+
+
+def test_check_with_no_network_at_all_is_a_quiet_connection_error():
+    # the real code path, no fakes: every socket is blocked (tests/conftest.py)
+    with pytest.raises(ConnectionError):
+        updater.check("psyduck-z/Phosphorous", timeout=2)

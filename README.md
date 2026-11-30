@@ -229,8 +229,13 @@ push to `main`. CI tests and builds it, then publishes release `vX.Y.Z`.
 ## Offline & startup
 
 * **Fully offline.** The OCR models ship inside the app, and screenshots never
-  leave your PC. The only network use is the optional daily update check. CI firewall-blocks the exe, confirms the block is real,
-  then runs the accuracy gate, the self-test and a full launch with no network.
+  leave your PC. Watching, capturing, long-question stitching and Answers.xlsx
+  need no network at all. The only network use is the optional daily update
+  check; with no internet it just notes "offline" in Settings and tries again
+  later. Every unit test runs with the network cut off (`tests/conftest.py`),
+  and CI firewall-blocks the exe, Python and the installers, confirms the block
+  is real, then runs the accuracy gate, the self-test, the hotkeys, the review
+  autopilot and the installer with no network.
 * **Starts with Windows** (on by default). It adds a per-user startup entry
   (no admin needed) and re-points it on every launch, so moving the folder is
   fine. Starting with Windows turns on the tray app only. Watching still starts

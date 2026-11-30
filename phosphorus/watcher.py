@@ -240,7 +240,7 @@ class Watcher(threading.Thread):
                 st.pending, st.pending_count = None, 0
                 return None
             st.last_full, st.need_full = now, False
-            det = self.detector.detect(frame, hint=st.rois)
+            det = self.detector.detect(frame, hint=st.anchors)
         if det is not None:  # kept after a miss: a blank loading frame doesn't lose them
             st.rois, st.anchors = det.rois(w, h), [det.tag_box, det.question_box]
 

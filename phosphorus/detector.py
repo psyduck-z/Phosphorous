@@ -279,7 +279,13 @@ class Detector:
             self._get_engine()
 
     def ocr(self, img: np.ndarray) -> list[OcrItem]:
-        """img: HxWx3 RGB uint8."""
+        """All the text in img (HxWx3 RGB uint8)."""
+        try:
+            crops, rects = self._boxes(img)
+            return [OcrItem(t, c, r) for r, (t, c) in zip(rects, self._rec(crops) if crops else [])
+                    if c >= 0.5]
+        except Exception:  # OCR engine internals changed: its own way
+            log.exception("Quick read failed; reading the plain way")
         with self._lock:
             result, _ = self._get_engine()(img, use_cls=False)
         items: list[OcrItem] = []
@@ -344,21 +350,49 @@ class Detector:
         return crops, rects
 
     def _read_until(self, crops, rects, order, require_tag: bool,
-                    limit: int | None = None) -> Detection | None:
-        """Read the boxes in this order, a few at a time, until the page is recognised."""
-        eng = self._get_engine()
+                    limit: int | None = None, first: tuple[int, ...] = ()) -> Detection | None:
+        """Read the boxes in this order, a few at a time, until the page is recognised.
+
+        ``first``: how many to read in each of the first steps (the boxes right
+        where the header and tag were: usually all that's needed)."""
         order = order[:limit] if limit else order
         items: list[OcrItem] = []
-        for k in range(0, len(order), self.BATCH):
-            idx = order[k:k + self.BATCH]
-            with self._lock:
-                res, _ = eng.text_rec([crops[i] for i in idx], False)
-            for i, r in zip(idx, res):
+        steps, k = [], 0
+        for n in first:
+            steps.append(order[k:k + n])
+            k += n
+        rest = order[k:]
+        steps += [rest[k:k + self.BATCH] for k in range(0, len(rest), self.BATCH)]
+        for idx in steps:
+            if not idx:
+                continue
+            for i, r in zip(idx, self._rec([crops[i] for i in idx])):
                 items.append(OcrItem(str(r[0]), float(r[1]), rects[i]))
             det = parse(items, self.statuses, self.min_conf, require_tag)
             if det is not None:
                 return det
         return None
+
+    REC_RATIO = 320 / 48  # the recogniser's narrowest input (width / height)
+
+    def _rec(self, crops: list[np.ndarray]) -> list[tuple[str, float]]:
+        """Read these text crops. The recogniser pads every crop in a call to the
+        widest one, so one long sentence would make short labels as slow as it:
+        crops of very different widths are read in separate calls."""
+        eng = self._get_engine()
+        ratio = [max(self.REC_RATIO, c.shape[1] / max(1, c.shape[0])) for c in crops]
+        out: list[tuple[str, float] | None] = [None] * len(crops)
+        group: list[int] = []
+        for i in sorted(range(len(crops)), key=lambda i: ratio[i]) + [-1]:
+            if group and (i < 0 or ratio[i] > 1.5 * ratio[group[0]]):
+                with self._lock:
+                    res, _ = eng.text_rec([crops[j] for j in group], False)
+                for j, r in zip(group, res):
+                    out[j] = (str(r[0]), float(r[1]))
+                group = []
+            if i >= 0:
+                group.append(i)
+        return out  # type: ignore[return-value]
 
     def _detect_regions(self, img: np.ndarray, regions: list[Box], require_tag: bool,
                         anchors: list[Box] | None) -> Detection | None:
@@ -388,12 +422,18 @@ class Detector:
                 rects.append(rect)
                 dist.append(min(abs(mx - cx) + abs(my - cy) for cx, cy in centres))
         order = sorted(range(len(rects)), key=lambda i: dist[i])
-        return self._read_until(crops, rects, order, require_tag, self.REGION_LIMIT)
+        # the text sitting exactly where the header and tag were goes first: if the
+        # page only changed question, those few short reads are all it takes
+        best, more = _at(anchors, rects)
+        order = best + more + [i for i in order if i not in best + more]
+        return self._read_until(crops, rects, order, require_tag, self.REGION_LIMIT,
+                                first=(len(best), len(more)))
 
     def _detect_progressive(self, img: np.ndarray, require_tag: bool,
                             hint: list[Box] | None) -> Detection | None:
         h, w = img.shape[:2]
         crops, rects = self._boxes(img, self.DET_SIDE)
+        hint = [b for b in (hint or []) if b is not None]
         near = _grow(hint, w, h) if hint else []
 
         def first(i: int):
@@ -401,7 +441,12 @@ class Detector:
             inside = any(x0 < b[2] and x1 > b[0] and y0 < b[3] and y1 > b[1] for b in near)
             return (0 if inside else 1, y0, x0)
 
-        return self._read_until(crops, rects, sorted(range(len(rects)), key=first), require_tag)
+        order = sorted(range(len(rects)), key=first)
+        # text exactly where the header and tag were is read first (a new question in
+        # the same layout); then everything near there, then the rest top-down
+        best, more = _at(hint, rects)
+        order = best + more + [i for i in order if i not in best + more]
+        return self._read_until(crops, rects, order, require_tag, first=(len(best), len(more)))
 
 
 def _resize(img: np.ndarray, f: float) -> np.ndarray:
@@ -409,6 +454,35 @@ def _resize(img: np.ndarray, f: float) -> np.ndarray:
 
     h, w = img.shape[:2]
     return cv2.resize(img, (max(1, int(w * f)), max(1, int(h * f))), interpolation=cv2.INTER_AREA)
+
+
+def _at(anchors: list[Box], rects: list[Box], most: int = 6) -> tuple[list[int], list[int]]:
+    """The text boxes where the anchors (header, tag) were: the one matching each
+    best, then any other pieces lying inside one (a header split by the cursor)."""
+    best: list[int] = []
+    for a in anchors:
+        fits = [(_iou(a, r), i) for i, r in enumerate(rects) if i not in best]
+        if fits and max(fits)[0] >= 0.3:
+            best.append(max(fits)[1])
+    more = [i for i, r in enumerate(rects)
+            if i not in best and any(_inside(r, a) >= 0.6 for a in anchors)]
+    return best, more[:max(0, most - len(best))]
+
+
+def _inside(r: Box, a: Box) -> float:
+    """How much of box r lies inside box a (0..1)."""
+    ix = max(0, min(a[2], r[2]) - max(a[0], r[0]))
+    iy = max(0, min(a[3], r[3]) - max(a[1], r[1]))
+    area = (r[2] - r[0]) * (r[3] - r[1])
+    return ix * iy / area if area > 0 else 0.0
+
+
+def _iou(a: Box, b: Box) -> float:
+    ix = max(0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    area = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / area if area > 0 else 0.0
 
 
 def _grow(boxes: list[Box], w: int, h: int) -> list[Box]:

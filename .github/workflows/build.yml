@@ -65,7 +65,9 @@ jobs:
           $exe = (Resolve-Path dist\Phosphorus\Phosphorus.exe).Path
           $py = (Get-Command python).Source
           $installed = "$env:LOCALAPPDATA\Programs\Phosphorus\Phosphorus.exe"  # where the installer puts it
-          foreach ($prog in @($exe, $py, $installed)) {
+          $setups = @((Resolve-Path dist\Phosphorus-Setup.exe).Path, (Resolve-Path old-release\Phosphorous-Setup.exe).Path,
+                      "$env:LOCALAPPDATA\Programs\Phosphorous\Phosphorous.exe")  # the old-name upgrade test
+          foreach ($prog in @($exe, $py, $installed) + $setups) {
             New-NetFirewallRule -DisplayName "offline-test $prog" -Direction Outbound -Program $prog -Action Block | Out-Null
           }
           # prove the block is real: Python must not be able to reach the internet

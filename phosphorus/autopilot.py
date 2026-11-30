@@ -49,6 +49,7 @@ PAGE_STEP = 3        # wheel notches per step when capturing a long question
 MAX_PAGE_STEPS = 25  # ~ a dozen screens: enough for any question
 PAGE_MEMORY = 300_000_000  # bytes of screenshots kept while scrolling one pane
 IDLE_WAIT = 3.0  # how long to wait for you to let go of the mouse before a click
+SCROLL_POLL = 0.05  # s between looks while scrolling (a scrolled pane settles fast)
 
 
 @dataclass
@@ -110,6 +111,8 @@ class Autopilot:
         self._read: dict = {}  # area -> OCR items, for the frame being looked at
         self._read_frame = None
         self._opts: tuple[np.ndarray | None, list] = (None, [])
+        self.reacted = 0.0  # s the screen took to start changing, in the last wait
+        self._end_wait = 0.6  # s without movement that means a pane is at its end
         self._mouse_lock = threading.RLock()  # watcher and capture-now never scroll at once
 
     @property
@@ -190,12 +193,15 @@ class Autopilot:
             return frame  # the page is already moving on: keep the screenshot as it is
         for p in points:
             self.mouse.scroll(*self._screen(mon, p), -PAGE_STEP)
-        moved = self._wait_change(grabber, mon, now, timeout=0.4)
+        moved = self._wait_change(grabber, mon, now, timeout=0.4, poll=SCROLL_POLL)
         if moved is None:
             return frame  # fits on the screen
+        # how long this page takes to answer the wheel: the end of a pane is known
+        # after a few times that with no movement
+        self._end_wait = min(0.6, max(0.35, 3 * self.reacted))
         for p in points:  # back up; now one pane at a time
             self.mouse.scroll(*self._screen(mon, p), PAGE_STEP)
-        top = self._wait_change(grabber, mon, moved, timeout=1.0)
+        top = self._wait_change(grabber, mon, moved, timeout=1.0, poll=SCROLL_POLL)
         if top is None or frame_changed(frame, top, min_pixels=200):
             log.info("Long question: page didn't come back as it was; keeping the plain screenshot")
             return frame
@@ -235,7 +241,8 @@ class Autopilot:
                     break
                 self.mouse.scroll(*self._screen(mon, point), -PAGE_STEP)
                 notches += PAGE_STEP
-                nxt = self._wait_change(grabber, mon, frames[-1], timeout=0.6)
+                nxt = self._wait_change(grabber, mon, frames[-1], timeout=self._end_wait,
+                                        poll=SCROLL_POLL)
                 if nxt is None:
                     notches -= PAGE_STEP  # didn't move: nothing to undo
                     break  # the end of the pane
@@ -248,7 +255,7 @@ class Autopilot:
         finally:
             if notches:
                 self.mouse.scroll(*self._screen(mon, point), notches)  # back to where it was
-                self._wait_change(grabber, mon, frames[-1], timeout=1.0)
+                self._wait_change(grabber, mon, frames[-1], timeout=1.0, poll=SCROLL_POLL)
         return stitch.build(frames)
 
     # ---- steps --------------------------------------------------------------------------
@@ -482,15 +489,18 @@ class Autopilot:
         self.mouse.click(x, y)
 
     def _wait_change(self, grabber, mon, ref: np.ndarray, timeout: float,
-                     settle: bool = True) -> np.ndarray | None:
-        """Wait for the screen to change (and settle); that frame, or None."""
-        end = self.clock() + timeout
+                     settle: bool = True, poll: float = 0.1) -> np.ndarray | None:
+        """Wait for the screen to change (and settle); that frame, or None.
+        ``poll``: how often to look (scrolling looks twice as often as clicks)."""
+        start = self.clock()
+        end = start + timeout
         last = None
         while self.clock() < end:
-            self.sleep(0.1)
+            self.sleep(poll)
             f = grabber.grab(mon)
             if last is None:
                 if frame_changed(ref, f):
+                    self.reacted = self.clock() - start
                     if not settle:
                         return f
                     last = f

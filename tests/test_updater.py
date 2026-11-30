@@ -175,3 +175,12 @@ def test_download_uses_the_files_own_name(tmp_path, monkeypatch):
     info = updater.UpdateInfo("0.6.0", "https://x/s.exe", len(data),
                               hashlib.sha256(data).hexdigest(), "", "", "Phosphorus-Setup.exe", "setup")
     assert updater.download(info, tmp_path).name == "Phosphorus-Setup.exe"
+
+
+def test_renamed_setup_wins_over_the_bridge_zip():
+    # 0.6.0 also carries the old-name zip (it's 0.5.3, to bring 0.5.1/0.5.2 up): 0.5.3
+    # itself must take the installer, or it would reinstall itself forever
+    rel = {"tag_name": "v0.6.0", "body": "", "html_url": "https://x", "assets": [
+        {"name": updater.ASSET_NAME, "browser_download_url": "https://x/old.zip", "size": 9},
+        {"name": "Phosphorus-Setup.exe", "browser_download_url": "https://x/s.exe", "size": 8}]}
+    assert updater.pick_update(rel, "0.5.3").kind == "setup"

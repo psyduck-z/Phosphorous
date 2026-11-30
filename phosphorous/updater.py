@@ -43,7 +43,11 @@ from . import __version__
 log = logging.getLogger(__name__)
 
 ASSET_NAME = "Phosphorous-windows.zip"
-SETUP_NAMES = ("Phosphorus-Setup.exe", "Phosphorous-Setup.exe")  # newest name first
+# What a release may offer, best first. The renamed app's installer (0.6.0+)
+# wins over a zip with the old name, which those releases carry only to bring
+# older versions up to this one.
+CANDIDATES = (("Phosphorus-Setup.exe", "setup"), (ASSET_NAME, "zip"),
+              ("Phosphorous-Setup.exe", "setup"))
 API = "https://api.github.com/repos/{repo}/releases/latest"
 LATEST_PAGE = "https://github.com/{repo}/releases/latest"
 DOWNLOAD = "https://github.com/{repo}/releases/download/{tag}/{name}"
@@ -79,7 +83,7 @@ def pick_update(release: dict, current: str = __version__) -> UpdateInfo | None:
     if not is_newer(tag, current):
         return None
     assets = {a.get("name"): a for a in release.get("assets", [])}
-    for name, kind in [(ASSET_NAME, "zip"), *[(n, "setup") for n in SETUP_NAMES]]:
+    for name, kind in CANDIDATES:
         a = assets.get(name)
         if a is None:
             continue
@@ -189,7 +193,7 @@ def _check_page(repo: str, timeout: float) -> UpdateInfo | None:
         return None
     # which file the release has is told by its checksum file
     page = f"https://github.com/{repo}/releases/tag/{tag}"
-    for name, kind in [(ASSET_NAME, "zip"), *[(n, "setup") for n in SETUP_NAMES]]:
+    for name, kind in CANDIDATES:
         try:
             with _open(DOWNLOAD.format(repo=repo, tag=tag, name=name + ".sha256"), timeout) as r:
                 sha = r.read(200).decode("ascii", "replace").split()[0]

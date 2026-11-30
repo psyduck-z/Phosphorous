@@ -93,8 +93,10 @@ def test_api_limit_falls_back_to_the_release_page(monkeypatch):
             assert not follow
             raise urllib.error.HTTPError(url, 302, "Found", {
                 "Location": "https://github.com/o/r/releases/tag/v9.1.0"}, None)
-        if url.endswith(".sha256"):
+        if url.endswith("Phosphorous-windows.zip.sha256"):
             return FakeResponse(b"ab12  Phosphorous-windows.zip\n")
+        if url.endswith(".sha256"):  # an ordinary release: no installer checksum
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
         raise AssertionError(url)
 
     monkeypatch.setattr(updater, "_open", fake_open)

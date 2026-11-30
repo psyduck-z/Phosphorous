@@ -87,7 +87,7 @@ class ManualCapturer(threading.Thread):
                  on_done: Callable[[ManualResult], None],
                  on_question_saved: Callable[[int], None] = lambda q: None,
                  on_error: Callable[[str], None] = lambda m: None):
-        super().__init__(name="phosphorous-manual", daemon=True)
+        super().__init__(name="phosphorus-manual", daemon=True)
         self.cfg = cfg
         self.detector = detector
         self.grabber_factory = grabber_factory

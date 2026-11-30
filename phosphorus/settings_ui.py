@@ -1,4 +1,4 @@
-"""The Settings window: tray left-click, "Settings…", or starting Phosphorous again.
+"""The Settings window: tray left-click, "Settings…", or starting Phosphorus again.
 
 Plain tkinter with hand-drawn controls (switches, sliders, flat buttons) so it
 looks the same everywhere. Round shapes are drawn with PIL at 4x and scaled
@@ -420,7 +420,7 @@ class SettingsWindow:
         self._ready = False
         self.win = tk.Toplevel(root, bg=BG)
         self.win.withdraw()  # shown once it's built and placed (no jump, no off-screen start)
-        self.win.title("Phosphorous")
+        self.win.title("Phosphorus")
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self.close)
         self._icon = ImageTk.PhotoImage(self.logo.resize((64, 64), Image.LANCZOS))
@@ -498,7 +498,7 @@ class SettingsWindow:
         tk.Label(head, image=self._head_logo, bg=BG).pack(side="left")
         names = tk.Frame(head, bg=BG)
         names.pack(side="left", padx=px(12))
-        tk.Label(names, text="Phosphorous", bg=BG, fg=TEXT, font=F_H).pack(anchor="w")
+        tk.Label(names, text="Phosphorus", bg=BG, fg=TEXT, font=F_H).pack(anchor="w")
         tk.Label(names, text=f"Version {__version__}   ·   saves review screens by question number",
                  bg=BG, fg=MUTED, font=F_S).pack(anchor="w")
         self.pill = tk.Label(head, font=F_B, padx=px(12), pady=px(4))
@@ -564,9 +564,9 @@ class SettingsWindow:
         card = self._card(parent, "Save screenshots to")
         inner = tk.Frame(card, bg=CARD)
         inner.pack(fill="x", padx=px(14), pady=px(12))
-        # first run: suggest Pictures\Phosphorous so it's one click to get going
+        # first run: suggest Pictures\Phosphorus so it's one click to get going
         self.folder = tk.StringVar(
-            value=self.cfg.save_folder or str(winutil.pictures_dir() / "Phosphorous"))
+            value=self.cfg.save_folder or str(winutil.pictures_dir() / "Phosphorus"))
         _entry(inner, self.folder, 30).pack(fill="x", ipady=px(5))
         btns = tk.Frame(inner, bg=CARD)
         btns.pack(fill="x", pady=(px(8), 0))

@@ -1,4 +1,4 @@
-"""User settings, stored as JSON in %APPDATA%\\Phosphorous\\config.json."""
+"""User settings, stored as JSON in %APPDATA%\\Phosphorus\\config.json."""
 
 from __future__ import annotations
 
@@ -12,14 +12,37 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 
+OLD_NAME = "Phosphorous"  # the app's name (misspelt) before 0.6.0
+
+
 def data_dir() -> Path:
     if sys.platform == "win32":
         base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
     else:
         base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    d = base / "Phosphorous"
+    d = base / "Phosphorus"
+    if not d.exists():
+        _move_old_settings(base / OLD_NAME, d)
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def _move_old_settings(old: Path, new: Path) -> None:
+    """Bring settings, logo and log over from before the rename (once)."""
+    if not old.is_dir():
+        return
+    try:
+        old.rename(new)  # the old app isn't running any more: just rename the folder
+        return
+    except OSError:
+        pass
+    import shutil  # something holds a file in it: copy what can be copied
+
+    try:
+        shutil.copytree(old, new, dirs_exist_ok=True,
+                        ignore=lambda d, names: [n for n in names if n.endswith(".log")])
+    except (OSError, shutil.Error):
+        pass
 
 
 OLD_TOAST = (18, 0.35, 1100)

@@ -111,7 +111,7 @@ class Watcher(threading.Thread):
                  on_error: Callable[[str], None] | None = None,
                  autopilot=None, on_answer: Callable | None = None,
                  on_sheet: Callable[[str], None] | None = None):
-        super().__init__(name="phosphorous-watcher", daemon=True)
+        super().__init__(name="phosphorus-watcher", daemon=True)
         self.cfg = cfg
         self.detector = detector
         self.grabber_factory = grabber_factory

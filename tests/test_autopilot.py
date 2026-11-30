@@ -14,12 +14,12 @@ import numpy as np
 import pytest
 from PIL import Image, ImageDraw
 
-from phosphorous import options as op
-from phosphorous.autopilot import Autopilot
-from phosphorous.config import Config
-from phosphorous.detector import Detection, OcrItem
-from phosphorous.sheet import AnswerSheet
-from phosphorous.watcher import Watcher
+from phosphorus import options as op
+from phosphorus.autopilot import Autopilot
+from phosphorus.config import Config
+from phosphorus.detector import Detection, OcrItem
+from phosphorus.sheet import AnswerSheet
+from phosphorus.watcher import Watcher
 
 W, H = 1000, 650
 PANE_TOP = 110
@@ -241,7 +241,7 @@ def test_long_answer_list_is_scrolled(tmp_path):
 
 
 def test_unreadable_reveal_is_marked_not_guessed(tmp_path, monkeypatch):
-    import phosphorous.config as cmod
+    import phosphorus.config as cmod
 
     monkeypatch.setattr(cmod, "data_dir", lambda: tmp_path / "data")
     (tmp_path / "data").mkdir()
@@ -295,7 +295,7 @@ def test_switching_off_stops_clicking(tmp_path):
 
 
 def test_locked_sheet_waits_and_is_written_later(tmp_path, monkeypatch):
-    import phosphorous.sheet as sh
+    import phosphorus.sheet as sh
 
     real = sh.os.replace
     locked = {"on": True}
@@ -376,7 +376,7 @@ def test_watcher_saves_then_answers_once_per_question(tmp_path):
     w.grabber = review
     w.activate(tmp_path)
     saved = []
-    for i in range(3):  # you move to the next question; Phosphorous does the rest
+    for i in range(3):  # you move to the next question; Phosphorus does the rest
         review.i = i
         for _ in range(4):
             saved += [e.path.name for e in w.tick()]

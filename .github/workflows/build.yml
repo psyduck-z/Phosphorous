@@ -32,7 +32,7 @@ jobs:
         run: python tools/evaluate.py
 
       - name: Build exe
-        run: pyinstaller --noconfirm Phosphorous.spec
+        run: pyinstaller --noconfirm Phosphorus.spec
 
       - name: Build installer (Inno Setup)
         shell: pwsh
@@ -40,25 +40,31 @@ jobs:
           choco upgrade innosetup -y --no-progress | Select-Object -Last 3
           $iscc = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe", "$env:ProgramFiles\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $iscc) { throw "Inno Setup not found" }
-          $ver = python -c "import phosphorous; print(phosphorous.__version__)"
-          & $iscc.FullName /Qp "/DAppVer=$ver" installer\Phosphorous.iss
+          $ver = python -c "import phosphorus; print(phosphorus.__version__)"
+          & $iscc.FullName /Qp "/DAppVer=$ver" installer\Phosphorus.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
-          Get-Item dist\Phosphorous-Setup.exe | Format-Table Name, Length
+          Get-Item dist\Phosphorus-Setup.exe | Format-Table Name, Length
 
       - name: Built exe can reach GitHub for updates (API and release page)
         shell: pwsh
         run: |
-          $p = Start-Process dist\Phosphorous\Phosphorous.exe -ArgumentList "--check-update" -Wait -PassThru
-          Get-Content "$env:APPDATA\Phosphorous\phosphorous.log" | Select-String "check-update|Update check|Certificate"
+          $p = Start-Process dist\Phosphorus\Phosphorus.exe -ArgumentList "--check-update" -Wait -PassThru
+          Get-Content "$env:APPDATA\Phosphorus\phosphorus.log" | Select-String "check-update|Update check|Certificate"
           if ($p.ExitCode -ne 0) { throw "update check failed ($($p.ExitCode))" }
+
+      - name: Fetch the last "Phosphorous" release (for the upgrade-from-old-name test)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download v0.5.3 -D old-release -p "Phosphorous-Setup.exe"
 
       - name: Cut network for the app and Python (firewall)
         shell: pwsh
         run: |
           Set-NetFirewallProfile -All -Enabled True
-          $exe = (Resolve-Path dist\Phosphorous\Phosphorous.exe).Path
+          $exe = (Resolve-Path dist\Phosphorus\Phosphorus.exe).Path
           $py = (Get-Command python).Source
-          $installed = "$env:LOCALAPPDATA\Programs\Phosphorous\Phosphorous.exe"  # where the installer puts it
+          $installed = "$env:LOCALAPPDATA\Programs\Phosphorus\Phosphorus.exe"  # where the installer puts it
           foreach ($prog in @($exe, $py, $installed)) {
             New-NetFirewallRule -DisplayName "offline-test $prog" -Direction Outbound -Program $prog -Action Block | Out-Null
           }
@@ -75,23 +81,23 @@ jobs:
         shell: pwsh
         run: |
           $imgs = (Get-ChildItem tests\fixtures\pages\*.png).FullName
-          $p = Start-Process dist\Phosphorous\Phosphorous.exe -ArgumentList (@("--selftest") + $imgs) -Wait -PassThru
-          Get-Content "$env:APPDATA\Phosphorous\phosphorous.log"
+          $p = Start-Process dist\Phosphorus\Phosphorus.exe -ArgumentList (@("--selftest") + $imgs) -Wait -PassThru
+          Get-Content "$env:APPDATA\Phosphorus\phosphorus.log"
           if ($p.ExitCode -ne 0) { throw "selftest failed ($($p.ExitCode))" }
 
       - name: Start-with-Windows test (OFFLINE)
         shell: pwsh
         run: |
-          $log = "$env:APPDATA\Phosphorous\phosphorous.log"
-          $exe = (Resolve-Path dist\Phosphorous\Phosphorous.exe).Path
+          $log = "$env:APPDATA\Phosphorus\phosphorus.log"
+          $exe = (Resolve-Path dist\Phosphorus\Phosphorus.exe).Path
           $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 
           # 1) first normal launch registers itself (default on)
-          Remove-ItemProperty $runKey -Name Phosphorous -ErrorAction SilentlyContinue
+          Remove-ItemProperty $runKey -Name Phosphorus -ErrorAction SilentlyContinue
           $app = Start-Process $exe -PassThru
           Start-Sleep 25
           if ($app.HasExited) { Get-Content $log; throw "app exited early ($($app.ExitCode))" }
-          $cmd = (Get-ItemProperty $runKey).Phosphorous
+          $cmd = (Get-ItemProperty $runKey).Phosphorus
           Write-Host "Run entry: $cmd"
           if ($cmd -ne "`"$exe`"") { Get-Content $log; throw "Run entry wrong/missing" }
           Stop-Process -Id $app.Id -Force
@@ -116,15 +122,15 @@ jobs:
 
       - name: Hotkeys end-to-end on the Windows desktop (OFFLINE)
         shell: pwsh
-        run: pwsh tools/ci_e2e.ps1 -Exe dist\Phosphorous\Phosphorous.exe
+        run: pwsh tools/ci_e2e.ps1 -Exe dist\Phosphorus\Phosphorus.exe
 
       - name: Self-update file swap (OFFLINE)
         shell: pwsh
-        run: pwsh tools/ci_update_test.ps1 -Dist dist\Phosphorous
+        run: pwsh tools/ci_update_test.ps1 -Dist dist\Phosphorus
 
       - name: Installer - install, upgrade, quit, uninstall (OFFLINE)
         shell: pwsh
-        run: pwsh tools/ci_installer_test.ps1 -Setup dist\Phosphorous-Setup.exe
+        run: pwsh tools/ci_installer_test.ps1 -Setup dist\Phosphorus-Setup.exe -OldSetup old-release\Phosphorous-Setup.exe
 
       - name: Restore network
         if: always()
@@ -133,9 +139,9 @@ jobs:
 
       - name: Zip
         shell: pwsh
-        run: Compress-Archive -Path dist\Phosphorous -DestinationPath Phosphorous-windows.zip
+        run: Compress-Archive -Path dist\Phosphorus -DestinationPath Phosphorus-windows.zip
 
-      # A release is published whenever phosphorous/__init__.py has a version
+      # A release is published whenever phosphorus/__init__.py has a version
       # that hasn't been released yet. The app's updater picks it up.
       - name: Publish release (new version only)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -143,12 +149,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $ver = python -c "import phosphorous; print(phosphorous.__version__)"
+          $ver = python -c "import phosphorus; print(phosphorus.__version__)"
           gh release view "v$ver" *> $null
           if ($LASTEXITCODE -eq 0) { Write-Host "v$ver already released - nothing to publish"; exit 0 }
-          $sha = (Get-FileHash Phosphorous-windows.zip -Algorithm SHA256).Hash.ToLower()
-          [IO.File]::WriteAllText("$PWD\Phosphorous-windows.zip.sha256", "$sha  Phosphorous-windows.zip`n")
-          $ssha = (Get-FileHash dist\Phosphorous-Setup.exe -Algorithm SHA256).Hash.ToLower()
-          [IO.File]::WriteAllText("$PWD\Phosphorous-Setup.exe.sha256", "$ssha  Phosphorous-Setup.exe`n")
-          gh release create "v$ver" dist\Phosphorous-Setup.exe Phosphorous-Setup.exe.sha256 Phosphorous-windows.zip Phosphorous-windows.zip.sha256 --target $env:GITHUB_SHA `
-            --title "Phosphorous $ver" --generate-notes --latest
+          $sha = (Get-FileHash Phosphorus-windows.zip -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$PWD\Phosphorus-windows.zip.sha256", "$sha  Phosphorus-windows.zip`n")
+          $ssha = (Get-FileHash dist\Phosphorus-Setup.exe -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$PWD\Phosphorus-Setup.exe.sha256", "$ssha  Phosphorus-Setup.exe`n")
+          # Versions from before the rename (0.5.2 and older) only know "Phosphorous-windows.zip":
+          # give them 0.5.3, the last old-name build, which then installs Phosphorus-Setup.exe.
+          New-Item -ItemType Directory bridge | Out-Null
+          gh release download v0.5.3 -D bridge -p "Phosphorous-windows.zip" -p "Phosphorous-windows.zip.sha256"
+          if ($LASTEXITCODE -ne 0) { throw "couldn't fetch the 0.5.3 bridge zip" }
+          gh release create "v$ver" dist\Phosphorus-Setup.exe Phosphorus-Setup.exe.sha256 Phosphorus-windows.zip Phosphorus-windows.zip.sha256 `
+            bridge\Phosphorous-windows.zip bridge\Phosphorous-windows.zip.sha256 --target $env:GITHUB_SHA `
+            --title "Phosphorus $ver" --generate-notes --latest

@@ -200,7 +200,7 @@ class HotkeyListener(threading.Thread):
 
     def __init__(self, bindings: list[tuple[str, Callable[[], None]]],
                  on_error: Callable[[str], None] | None = None):
-        super().__init__(name="phosphorous-hotkey", daemon=True)
+        super().__init__(name="phosphorus-hotkey", daemon=True)
         self.bindings = bindings
         self._on_error = on_error or (lambda m: None)
         self.errors: list[str] = []

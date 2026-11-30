@@ -16,7 +16,7 @@ log = logging.getLogger(__name__)
 IS_WIN = sys.platform == "win32"
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-APP_NAME = "Phosphorous"
+APP_NAME = "Phosphorus"
 
 
 def set_dpi_aware() -> None:
@@ -66,9 +66,9 @@ def cursor_pos() -> tuple[int, int] | None:
 
 
 _mutex = None
-MUTEX_NAME = "Local\\Phosphorous.SingleInstance"
-EVENT_SHOW = "Local\\Phosphorous.Show"  # a second launch asks the running copy to show Settings
-EVENT_QUIT = "Local\\Phosphorous.Quit"  # ``Phosphorous.exe --quit`` (installer, scripts)
+MUTEX_NAME = "Local\\Phosphorus.SingleInstance"
+EVENT_SHOW = "Local\\Phosphorus.Show"  # a second launch asks the running copy to show Settings
+EVENT_QUIT = "Local\\Phosphorus.Quit"  # ``Phosphorus.exe --quit`` (installer, scripts)
 
 
 def _kernel32():
@@ -89,7 +89,7 @@ def _kernel32():
 
 
 def single_instance() -> bool:
-    """False if another Phosphorous is already running."""
+    """False if another Phosphorus is already running."""
     global _mutex
     if not IS_WIN:
         return True
@@ -143,7 +143,7 @@ def listen_for_signals(callbacks: dict[str, Callable[[], None]]) -> None:
             except Exception:
                 log.exception("Signal handler failed")
 
-    threading.Thread(target=loop, name="phosphorous-signals", daemon=True).start()
+    threading.Thread(target=loop, name="phosphorus-signals", daemon=True).start()
 
 
 def pictures_dir() -> Path:
@@ -163,7 +163,7 @@ def pictures_dir() -> Path:
     return p if p.is_dir() else Path.home()
 
 
-# Same AppId as installer/Phosphorous.iss. After a self-update, keep the
+# Same AppId as installer/Phosphorus.iss. After a self-update, keep the
 # version shown in Settings > Apps in step with what is really installed.
 UNINSTALL_KEY = (r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
                  r"\{9FFB98C1-DAF4-4E24-BCC5-F76DBFB38C46}_is1")
@@ -253,7 +253,7 @@ def autostart_command() -> str | None:
             return None
         return f'"{exe}"'
     pyw = Path(sys.executable).with_name("pythonw.exe")
-    return f'"{pyw if pyw.exists() else sys.executable}" -m phosphorous'
+    return f'"{pyw if pyw.exists() else sys.executable}" -m phosphorus'
 
 
 def get_start_with_windows() -> str | None:
@@ -284,7 +284,7 @@ def set_start_with_windows(enabled: bool, user_choice: bool = False) -> bool:
             cmd = autostart_command()
             if cmd is None:
                 log.warning("Not registering autostart: running from a temporary folder. "
-                            "Unzip Phosphorous to a permanent folder first.")
+                            "Unzip Phosphorus to a permanent folder first.")
                 return False
             winreg.SetValueEx(k, APP_NAME, 0, winreg.REG_SZ, cmd)
             log.info("Start with Windows: %s", cmd)
@@ -302,6 +302,46 @@ def set_start_with_windows(enabled: bool, user_choice: bool = False) -> bool:
         except FileNotFoundError:
             pass
     return True
+
+
+OLD_NAME = "Phosphorous"  # before 0.6.0
+OLD_EVENT_QUIT = "Local\\Phosphorous.Quit"
+
+
+def retire_old_name() -> None:
+    """Tidy what the app left under its old (misspelt) name, once.
+
+    A copy still running under the old name is asked to close (two copies would
+    fight over the shortcuts). Its start-with-Windows entry goes; if Task Manager
+    had it disabled, that choice moves to the new entry.
+    """
+    if not IS_WIN:
+        return
+    import winreg
+
+    if signal_instance(OLD_EVENT_QUIT, retries=1):
+        log.info("Asked the old Phosphorous to close")
+    approved = None
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, APPROVED_KEY, 0,
+                            winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as k:
+            try:
+                approved = winreg.QueryValueEx(k, OLD_NAME)
+                winreg.DeleteValue(k, OLD_NAME)
+            except FileNotFoundError:
+                pass
+            if approved is not None:
+                winreg.SetValueEx(k, APP_NAME, 0, approved[1], approved[0])
+    except OSError:
+        pass
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0,
+                            winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as k:
+            winreg.QueryValueEx(k, OLD_NAME)
+            winreg.DeleteValue(k, OLD_NAME)
+            log.info("Removed the old Phosphorous start-with-Windows entry")
+    except OSError:
+        pass
 
 
 class Mouse:

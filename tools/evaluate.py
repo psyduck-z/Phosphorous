@@ -1,4 +1,4 @@
-"""Accuracy harness for the Phosphorous detector.
+"""Accuracy harness for the Phosphorus detector.
 
 Runs the local OCR detector over every labelled image in Sample_Images (your
 real screenshots, kept local) and tests/fixtures/pages (synthetic, public) plus a
@@ -28,7 +28,7 @@ from PIL import Image, ImageDraw
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from phosphorous.detector import Detector  # noqa: E402
+from phosphorus.detector import Detector  # noqa: E402
 
 
 def canvas(img: Image.Image, w: int, h: int, at: tuple[int, int]) -> Image.Image:

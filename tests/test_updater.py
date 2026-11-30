@@ -5,7 +5,7 @@ import zipfile
 
 import pytest
 
-from phosphorous import updater
+from phosphorus import updater
 
 
 def release(tag="v0.3.0", digest=None, **kw):
@@ -39,7 +39,7 @@ def _zip(tmp_path, files):
 
 
 def test_download_verifies_checksum(tmp_path):
-    z = _zip(tmp_path, {"Phosphorous/Phosphorous.exe": "exe"})
+    z = _zip(tmp_path, {"Phosphorus/Phosphorus.exe": "exe"})
     good = hashlib.sha256(z.read_bytes()).hexdigest()
     info = updater.UpdateInfo("0.3.0", z.as_uri(), z.stat().st_size, good, "", "")
     seen = []
@@ -52,9 +52,9 @@ def test_download_verifies_checksum(tmp_path):
 
 
 def test_extract_finds_app_and_rejects_bad_archives(tmp_path):
-    z = _zip(tmp_path, {"Phosphorous/Phosphorous.exe": "exe", "Phosphorous/_internal/a.dll": "x"})
+    z = _zip(tmp_path, {"Phosphorus/Phosphorus.exe": "exe", "Phosphorus/_internal/a.dll": "x"})
     root = updater.extract(z, tmp_path / "s")
-    assert (root / "Phosphorous.exe").exists() and root.name == "Phosphorous"
+    assert (root / "Phosphorus.exe").exists() and root.name == "Phosphorus"
     with pytest.raises(ValueError, match="Unsafe"):
         updater.extract(_zip(tmp_path, {"../evil.exe": "x"}), tmp_path / "s2")
     with pytest.raises(ValueError, match="does not contain"):
@@ -93,8 +93,8 @@ def test_api_limit_falls_back_to_the_release_page(monkeypatch):
             assert not follow
             raise urllib.error.HTTPError(url, 302, "Found", {
                 "Location": "https://github.com/o/r/releases/tag/v9.1.0"}, None)
-        if url.endswith("Phosphorous-windows.zip.sha256"):
-            return FakeResponse(b"ab12  Phosphorous-windows.zip\n")
+        if url.endswith("Phosphorus-windows.zip.sha256"):
+            return FakeResponse(b"ab12  Phosphorus-windows.zip\n")
         if url.endswith(".sha256"):  # an ordinary release: no installer checksum
             raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
         raise AssertionError(url)
@@ -102,7 +102,7 @@ def test_api_limit_falls_back_to_the_release_page(monkeypatch):
     monkeypatch.setattr(updater, "_open", fake_open)
     info = updater.check("o/r")
     assert info.version == "9.1.0" and info.sha256 == "ab12"
-    assert info.url == "https://github.com/o/r/releases/download/v9.1.0/Phosphorous-windows.zip"
+    assert info.url == "https://github.com/o/r/releases/download/v9.1.0/Phosphorus-windows.zip"
 
 
 def test_reasons_are_readable():
@@ -139,26 +139,23 @@ def test_certificate_problem_tries_the_next_check(monkeypatch):
     assert tried == ["windows", "python"]
 
 
-def test_renamed_release_is_installed_with_its_setup():
-    # 0.6.0 is "Phosphorus": no Phosphorous-windows.zip, but a Setup.exe
-    rel = {"tag_name": "v0.6.0", "body": "", "html_url": "https://x", "assets": [
-        {"name": "Phosphorus-windows.zip", "browser_download_url": "https://x/p.zip", "size": 9},
+def test_release_with_only_a_setup_is_installed_with_it():
+    rel = {"tag_name": "v0.7.0", "body": "", "html_url": "https://x", "assets": [
         {"name": "Phosphorus-Setup.exe", "browser_download_url": "https://x/s.exe", "size": 8,
          "digest": "sha256:cd"}]}
-    info = updater.pick_update(rel, "0.5.3")
+    info = updater.pick_update(rel, "0.6.0")
     assert (info.kind, info.name, info.url, info.sha256) == (
         "setup", "Phosphorus-Setup.exe", "https://x/s.exe", "cd")
-    # an ordinary release still swaps the zip
     assert updater.pick_update(release(), "0.2.0").kind == "zip"
 
 
-def test_renamed_release_found_through_the_release_page(monkeypatch):
+def test_setup_only_release_found_through_the_release_page(monkeypatch):
     def fake_open(url, timeout, follow=True, accept="*/*"):
         if "api.github.com" in url:
             raise urllib.error.HTTPError(url, 403, "rate limit exceeded", {}, None)
         if url.endswith("/releases/latest"):
             raise urllib.error.HTTPError(url, 302, "Found", {
-                "Location": "https://github.com/o/r/releases/tag/v0.6.0"}, None)
+                "Location": "https://github.com/o/r/releases/tag/v9.0.0"}, None)
         if url.endswith("Phosphorus-Setup.exe.sha256"):
             return FakeResponse(b"ef34  Phosphorus-Setup.exe\n")
         if url.endswith(".sha256"):
@@ -168,7 +165,7 @@ def test_renamed_release_found_through_the_release_page(monkeypatch):
     monkeypatch.setattr(updater, "_open", fake_open)
     info = updater.check("o/r")
     assert (info.kind, info.sha256) == ("setup", "ef34")
-    assert info.url == "https://github.com/o/r/releases/download/v0.6.0/Phosphorus-Setup.exe"
+    assert info.url == "https://github.com/o/r/releases/download/v9.0.0/Phosphorus-Setup.exe"
 
 
 def test_download_uses_the_files_own_name(tmp_path, monkeypatch):
@@ -179,10 +176,11 @@ def test_download_uses_the_files_own_name(tmp_path, monkeypatch):
     assert updater.download(info, tmp_path).name == "Phosphorus-Setup.exe"
 
 
-def test_renamed_setup_wins_over_the_bridge_zip():
-    # 0.6.0 also carries the old-name zip (it's 0.5.3, to bring 0.5.1/0.5.2 up): 0.5.3
-    # itself must take the installer, or it would reinstall itself forever
-    rel = {"tag_name": "v0.6.0", "body": "", "html_url": "https://x", "assets": [
-        {"name": updater.ASSET_NAME, "browser_download_url": "https://x/old.zip", "size": 9},
-        {"name": "Phosphorus-Setup.exe", "browser_download_url": "https://x/s.exe", "size": 8}]}
-    assert updater.pick_update(rel, "0.5.3").kind == "setup"
+def test_old_name_bridge_zip_is_ignored():
+    # releases also carry "Phosphorous-windows.zip" (0.5.3) for versions from before
+    # the rename; Phosphorus itself never takes it
+    old = {"name": "Phosphorous-windows.zip", "browser_download_url": "https://x/old.zip", "size": 9}
+    new = {"name": "Phosphorus-windows.zip", "browser_download_url": "https://x/new.zip", "size": 9}
+    rel = {"tag_name": "v0.7.0", "body": "", "html_url": "https://x", "assets": [old, new]}
+    assert updater.pick_update(rel, "0.6.0").url == "https://x/new.zip"
+    assert updater.pick_update({**rel, "assets": [old]}, "0.6.0") is None

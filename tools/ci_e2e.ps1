@@ -2,18 +2,18 @@
 # taps the real global shortcuts (Ctrl x3 = watch, Ctrl+Shift x3 = capture now),
 # checks the right files are saved, then goes through a clickable review
 # (Show Answer <-> Hide Answer) question by question and checks Answers.xlsx.
-#   pwsh tools/ci_e2e.ps1 -Exe dist\Phosphorous\Phosphorous.exe
+#   pwsh tools/ci_e2e.ps1 -Exe dist\Phosphorus\Phosphorus.exe
 param([Parameter(Mandatory)][string]$Exe)
 $ErrorActionPreference = "Stop"
 $Exe = (Resolve-Path $Exe).Path
 $root = Split-Path $PSScriptRoot -Parent
 $out = Join-Path $env:RUNNER_TEMP "phos-e2e"
-$log = "$env:APPDATA\Phosphorous\phosphorous.log"
+$log = "$env:APPDATA\Phosphorus\phosphorus.log"
 Remove-Item $out -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $out | Out-Null
 
 # point the app at our folder (other settings keep their defaults)
-@{ save_folder = $out; version = 2 } | ConvertTo-Json | Set-Content "$env:APPDATA\Phosphorous\config.json"
+@{ save_folder = $out; version = 2 } | ConvertTo-Json | Set-Content "$env:APPDATA\Phosphorus\config.json"
 
 Add-Type @"
 using System; using System.Runtime.InteropServices;

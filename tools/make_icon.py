@@ -1,6 +1,6 @@
-"""Build phosphorous/assets/logo.ico from logo.png (run after replacing the logo).
+"""Build phosphorus/assets/logo.ico from logo.png (run after replacing the logo).
 
-    python tools/make_icon.py            # uses phosphorous/assets/logo.png
+    python tools/make_icon.py            # uses phosphorus/assets/logo.png
     python tools/make_icon.py my.png     # copies my.png in as the new logo first
 """
 import shutil
@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter
 
-ASSETS = Path(__file__).resolve().parents[1] / "phosphorous" / "assets"
+ASSETS = Path(__file__).resolve().parents[1] / "phosphorus" / "assets"
 
 
 def placeholder(size: int = 256) -> Image.Image:

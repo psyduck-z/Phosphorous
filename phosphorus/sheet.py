@@ -90,7 +90,7 @@ class AnswerSheet:
         try:
             self._write()
         except PermissionError:
-            self.error = f"Close {NAME} in Excel so Phosphorous can fill it in"
+            self.error = f"Close {NAME} in Excel so Phosphorus can fill it in"
             log.warning("%s is locked (open in Excel?); %d answer(s) waiting",
                         self.path, len(self._pending))
             return False

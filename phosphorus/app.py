@@ -1,4 +1,4 @@
-"""Phosphorous - tray app entry point.
+"""Phosphorus - tray app entry point.
 
 Threads:
   main     tkinter loop (hidden root, folder picker, the tiny popup)
@@ -31,12 +31,12 @@ from .hotkey import HotkeyListener
 from .manual import ManualCapturer
 from .watcher import Watcher
 
-log = logging.getLogger("phosphorous")
+log = logging.getLogger("phosphorus")
 ASSETS = Path(__file__).resolve().parent / "assets"
 
 
 def setup_logging() -> Path:
-    path = data_dir() / "phosphorous.log"
+    path = data_dir() / "phosphorus.log"
     handlers: list[logging.Handler] = [RotatingFileHandler(path, maxBytes=1_000_000,
                                                            backupCount=2, encoding="utf-8")]
     if sys.stderr is not None:
@@ -47,7 +47,7 @@ def setup_logging() -> Path:
 
 
 def load_logo() -> Image.Image:
-    """%APPDATA%/Phosphorous/logo.png overrides the bundled placeholder."""
+    """%APPDATA%/Phosphorus/logo.png overrides the bundled placeholder."""
     for p in (data_dir() / "logo.png", ASSETS / "logo.png"):
         if p.exists():
             try:
@@ -67,7 +67,7 @@ class App:
 
         self.root = tk.Tk()
         self.root.withdraw()
-        self.root.title("Phosphorous")
+        self.root.title("Phosphorus")
 
         from .toast import Toast
 
@@ -131,7 +131,7 @@ class App:
             return lambda icon, item: self.q.put((kind, None))
 
         menu = Menu(
-            Item(lambda i: f"Phosphorous {__version__}  ·  "
+            Item(lambda i: f"Phosphorus {__version__}  ·  "
                            f"{'Watching' if self.watcher.active else 'Idle'}", None, enabled=False),
             Item(lambda i: f"⚠ {self.problem}", post("settings"),
                  visible=lambda i: bool(self.problem)),
@@ -147,14 +147,14 @@ class App:
             Menu.SEPARATOR,
             Item("Quit", post("quit")),
         )
-        return pystray.Icon("Phosphorous", self.logo_idle, self._tooltip(), menu)
+        return pystray.Icon("Phosphorus", self.logo_idle, self._tooltip(), menu)
 
     def _tooltip(self) -> str:
         if self.problem:
-            return f"Phosphorous - {self.problem}"[:127]
+            return f"Phosphorus - {self.problem}"[:127]
         state = "watching" if self.watcher.active else "idle"
         upd = f" · update {self.update_info.version} available" if self.update_info else ""
-        return f"Phosphorous {state} · {_keys(self.cfg.hotkey)} watch · {_keys(self.cfg.capture_hotkey)} capture{upd}"[:127]
+        return f"Phosphorus {state} · {_keys(self.cfg.hotkey)} watch · {_keys(self.cfg.capture_hotkey)} capture{upd}"[:127]
 
     def _refresh_tray(self) -> None:
         self.tray.icon = self.logo if self.watcher.active else self.logo_idle
@@ -199,7 +199,7 @@ class App:
     def choose_folder(self) -> bool:
         host = self._host()
         try:
-            folder = filedialog.askdirectory(parent=host, title="Phosphorous - save screenshots to",
+            folder = filedialog.askdirectory(parent=host, title="Phosphorus - save screenshots to",
                                              initialdir=self.cfg.save_folder
                                              or str(winutil.pictures_dir()),
                                              mustexist=False)
@@ -300,7 +300,7 @@ class App:
             # tell the user right away if the new shortcut can't be used
             if self.hotkey.registered.wait(2.0) and self.hotkey.errors:
                 self.hotkey_problem = self.hotkey.errors[0]
-                self.tell("Phosphorous", "\n".join(self.hotkey.errors)
+                self.tell("Phosphorus", "\n".join(self.hotkey.errors)
                           + "\n\nPick a different shortcut in Settings.")
         if (self.cfg.toast_size, self.cfg.toast_opacity) != (old["toast_size"], old["toast_opacity"]):
             self.toast.win.destroy()
@@ -324,7 +324,7 @@ class App:
                     self._check(manual=False)
                 time.sleep(3600)
 
-        threading.Thread(target=loop, name="phosphorous-updates", daemon=True).start()
+        threading.Thread(target=loop, name="phosphorus-updates", daemon=True).start()
 
     def _check(self, manual: bool) -> None:
         """Runs on a worker thread."""
@@ -350,24 +350,24 @@ class App:
         if info is None or self.update_state == "downloading":
             return
         if not updater.can_self_update():
-            self.tell("Phosphorous", "This copy runs from source. Update it with:  git pull")
+            self.tell("Phosphorus", "This copy runs from source. Update it with:  git pull")
             return
         if not updater.writable(updater.app_dir()):
-            self.tell("Phosphorous", f"Phosphorous can't update itself in\n{updater.app_dir()}\n\n"
-                      "Download Phosphorous-Setup.exe from the release page that opens now.")
+            self.tell("Phosphorus", f"Phosphorus can't update itself in\n{updater.app_dir()}\n\n"
+                      "Download Phosphorus-Setup.exe from the release page that opens now.")
             _open(info.page or f"https://github.com/{self.cfg.update_repo}/releases/latest")
             return
         notes = f"\n\n{info.notes[:600]}" if info.notes else ""
-        if not self.ask("Update Phosphorous",
+        if not self.ask("Update Phosphorus",
                         f"Install version {info.version}? (you have {__version__})\n\n"
-                        f"Phosphorous will close for a few seconds and reopen by itself.{notes}"):
+                        f"Phosphorus will close for a few seconds and reopen by itself.{notes}"):
             return
         import tempfile
         import threading
 
         def work():
             try:
-                z = updater.download(info, Path(tempfile.gettempdir()) / "Phosphorous-update",
+                z = updater.download(info, Path(tempfile.gettempdir()) / "Phosphorus-update",
                                      progress=lambda f: self.q.put(("update_progress", f)))
                 self.q.put(("update_ready", z))
             except Exception as e:
@@ -377,7 +377,7 @@ class App:
         self.update_state = "downloading"
         self.update_progress = 0.0
         self._refresh_tray()
-        threading.Thread(target=work, name="phosphorous-download", daemon=True).start()
+        threading.Thread(target=work, name="phosphorus-download", daemon=True).start()
 
     def _finish_update(self, zip_path: Path) -> None:
         try:
@@ -385,11 +385,11 @@ class App:
                 updater.run_setup(zip_path)
             else:
                 updater.apply(zip_path, updater.app_dir(), os.getpid(),
-                              data_dir() / "phosphorous.log")
+                              data_dir() / "phosphorus.log")
         except Exception as e:
             log.exception("Update failed")
             self.update_state = "failed"
-            self.tell("Phosphorous", f"The update couldn't be installed:\n{e}")
+            self.tell("Phosphorus", f"The update couldn't be installed:\n{e}")
             self._refresh_tray()
             return
         self.quit()
@@ -434,7 +434,7 @@ class App:
             self.save_problem = payload
             self._fail_toast()
             self._refresh_tray()
-        elif kind == "show":  # Phosphorous.exe was started again
+        elif kind == "show":  # Phosphorus.exe was started again
             log.info("Settings opened by a second launch")
             self.open_settings()
         elif kind == "capture":
@@ -467,7 +467,7 @@ class App:
         elif kind == "update_failed":
             self.update_state = "failed"
             self._refresh_tray()
-            self.tell("Phosphorous", f"The update couldn't be downloaded:\n{payload}")
+            self.tell("Phosphorus", f"The update couldn't be downloaded:\n{payload}")
         elif kind == "error":  # a shortcut couldn't be registered
             log.error(payload)
             self.hotkey_problem = payload
@@ -488,6 +488,7 @@ class App:
     def run(self, show_settings: bool = False) -> None:
         self._stopping = False
         updater.cleanup_old_files()
+        winutil.retire_old_name()
         if updater.can_self_update():
             winutil.sync_installed_version(updater.app_dir(), __version__)
         self.sync_autostart()
@@ -499,7 +500,7 @@ class App:
         self.root.after(80, self._pump)
         if show_settings or not self.cfg.save_folder:
             self.root.after(300, self.open_settings)  # first run: show where things are
-        log.info("Phosphorous %s ready (hotkey %s, capture %s)", __version__, self.cfg.hotkey,
+        log.info("Phosphorus %s ready (hotkey %s, capture %s)", __version__, self.cfg.hotkey,
                  self.cfg.capture_hotkey)
         self.root.mainloop()
 
@@ -595,18 +596,18 @@ def selftest(images: list[str]) -> int:
 
     import pystray
 
-    pystray.Icon("PhosphorousTest", load_logo(), "test")
+    pystray.Icon("PhosphorusTest", load_logo(), "test")
     print("Tray backend OK")
     print("SELFTEST", "PASSED" if ok else "FAILED")
     return 0 if ok else 1
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="Phosphorous")
+    ap = argparse.ArgumentParser(prog="Phosphorus")
     ap.add_argument("--selftest", nargs="*", metavar="IMAGE",
                     help="check OCR/screen/popup/tray and exit")
     ap.add_argument("--settings", action="store_true", help="open the Settings window on start")
-    ap.add_argument("--quit", action="store_true", help="close the running Phosphorous and exit")
+    ap.add_argument("--quit", action="store_true", help="close the running Phosphorus and exit")
     ap.add_argument("--check-update", action="store_true",
                     help="try both ways of reaching GitHub, log the result and exit")
     ap.add_argument("--version", action="version", version=__version__)

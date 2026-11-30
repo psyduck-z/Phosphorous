@@ -1,7 +1,7 @@
-# Phosphorous
+# Phosphorus
  A smart screen capturer
 
-Phosphorous sits in the Windows tray. **Tap Ctrl three times** and it starts watching
+Phosphorus sits in the Windows tray. **Tap Ctrl three times** and it starts watching
 your screen with a **local** OCR model (nothing leaves your PC). When it sees a
 CBT review page, it saves a screenshot of the whole screen named after the
 question number (`Q16.png`, `Q20.png`, ...). The page must show:
@@ -20,29 +20,36 @@ doesn't take focus, and is left out of the screenshots themselves.
 
 ## Install
 
-1. Download **`Phosphorous-Setup.exe`** from the
+1. Download **`Phosphorus-Setup.exe`** from the
    [latest release](https://github.com/psyduck-z/Phosphorous/releases/latest).
 2. Run it and click **Install**. No admin rights are needed. It installs for
-   your user only, into `%LOCALAPPDATA%\Programs\Phosphorous`, and adds
-   Phosphorous to the Start menu.
+   your user only, into `%LOCALAPPDATA%\Programs\Phosphorus`, and adds
+   Phosphorus to the Start menu.
 3. The app isn't code-signed, so Windows SmartScreen may warn you the first
    time: click *More info*, then *Run anyway*.
 
+**Had it as "Phosphorous"?** Up to 0.5.3 the name was misspelt. Updating
+from inside the app, or running the new Setup, moves everything over by
+itself: the new install replaces the old folder, Start menu entry and
+start-with-Windows entry, and your settings (save folder, shortcuts) move from
+`%APPDATA%\Phosphorous` to `%APPDATA%\Phosphorus`. Your screenshots and
+`Answers.xlsx` stay where they are.
+
 Upgrading from an older copy? Just run the new Setup. It closes the running
-Phosphorous first, and your settings are kept. If you used the old zip, you
+Phosphorus first, and your settings are kept. If you used the old zip, you
 can delete that folder afterwards.
 
-To uninstall: open *Settings → Apps → Installed apps → Phosphorous →
-Uninstall*. Your settings in `%APPDATA%\Phosphorous` stay unless you delete
+To uninstall: open *Settings → Apps → Installed apps → Phosphorus →
+Uninstall*. Your settings in `%APPDATA%\Phosphorus` stay unless you delete
 them.
 
-**Portable instead:** `Phosphorous-windows.zip` from the same release works
+**Portable instead:** `Phosphorus-windows.zip` from the same release works
 without installing. Unzip it somewhere permanent, not straight from inside the
-zip, and run `Phosphorous.exe`.
+zip, and run `Phosphorus.exe`.
 
 ## Using it
 
-1. On first run, Settings opens with `Pictures\Phosphorous` suggested as the
+1. On first run, Settings opens with `Pictures\Phosphorus` suggested as the
    save folder. Change it if you like, then click **Save**. The tray icon is
    grey while idle.
 2. Open the first question of the test review, then **tap Ctrl three times**
@@ -101,12 +108,12 @@ its text on screen, never anything else, and it never moves to another
 question. The mouse pointer is put back where it was. A correct question isn't
 clicked at all, and a question whose answer is already in the sheet isn't
 clicked again. If it can't tell which option was marked, it writes **`?`**
-instead of guessing, and keeps that screen in `%APPDATA%\Phosphorous\unread\`
+instead of guessing, and keeps that screen in `%APPDATA%\Phosphorus\unread\`
 so it can be improved. Turn it off in Settings → *Answers*.
 
 **Tray:** left-click opens Settings. Right-click for watching, capture now,
 open save folder, Settings, *Update to …* (when an update is available) and
-Quit. You can't find the tray icon? Just start Phosphorous again from the
+Quit. You can't find the tray icon? Just start Phosphorus again from the
 Start menu. The running copy opens its Settings, so you never get two copies.
 
 **If something's wrong,** you get the same tiny blip but **red** instead of
@@ -133,7 +140,7 @@ marked as done, so showing it again retries.
 
 ## Settings
 
-Left-click the tray icon, or start Phosphorous again, to open Settings. At
+Left-click the tray icon, or start Phosphorus again, to open Settings. At
 the top there's a big **Start / Stop watching** button, the last screenshot
 saved (with *Show in folder*), and any problem that needs your attention.
 Below that you'll find:
@@ -149,7 +156,7 @@ Below that you'll find:
 
 *Save changes* lights up once you've changed something.
 
-Everything is stored in `%APPDATA%\Phosphorous\config.json`. Some extra keys
+Everything is stored in `%APPDATA%\Phosphorus\config.json`. Some extra keys
 are only there:
 
 | key | default | meaning |
@@ -167,26 +174,26 @@ are only there:
 | `toast_corner` | `left` | `left` or `right` bottom corner |
 | `scan_interval_s` | `0.4` | how often the screen is checked |
 
-Log file: `%APPDATA%\Phosphorous\phosphorous.log`.
+Log file: `%APPDATA%\Phosphorus\phosphorus.log`.
 
 ## Logo
 
-The logo is the blue energy orb. `phosphorous/assets/logo_source.png` is the
+The logo is the blue energy orb. `phosphorus/assets/logo_source.png` is the
 original, and `logo.png` / `logo.ico` are made from it (black turned
 transparent, cropped square). To try another logo without rebuilding, drop a
-square PNG at `%APPDATA%\Phosphorous\logo.png` and restart. To bake it into the
+square PNG at `%APPDATA%\Phosphorus\logo.png` and restart. To bake it into the
 exe, run `python tools/make_icon.py path\to\logo.png`, then rebuild.
 
 ## Updates
 
-Phosphorous checks GitHub once a day for a newer release, but only when
+Phosphorus checks GitHub once a day for a newer release, but only when
 you're online. It's silent: if there is one, **Update to x.y.z…** appears in the
 tray menu and in Settings → Updates (*Check now* checks immediately).
 Installing does the following:
 
 1. downloads the release zip
 2. verifies its SHA-256 against the checksum published with the release
-3. closes Phosphorous and swaps in the new files (rolling back if anything
+3. closes Phosphorus and swaps in the new files (rolling back if anything
    fails)
 4. starts the new version
 
@@ -196,14 +203,14 @@ untick it in Settings.
 If Settings says **Couldn't reach GitHub**, it also says why. School and
 office networks often get in the way: the GitHub API's hourly limit is shared
 by everyone on the network, or HTTPS is inspected with the network's own
-certificate. Phosphorous handles both: it checks certificates the way Windows
+certificate. Phosphorus handles both: it checks certificates the way Windows
 and your browser do, and if the API is unavailable it reads the release page
-instead. If it still can't, download `Phosphorous-Setup.exe` from the
+instead. If it still can't, download `Phosphorus-Setup.exe` from the
 releases page and run it; your settings are kept.
-`Phosphorous.exe --check-update` tries both routes and writes the result to the
+`Phosphorus.exe --check-update` tries both routes and writes the result to the
 log.
 
-**Publishing an update:** bump `__version__` in `phosphorous/__init__.py` and
+**Publishing an update:** bump `__version__` in `phosphorus/__init__.py` and
 push to `main`. CI tests and builds it, then publishes release `vX.Y.Z`.
 
 ## Offline & startup
@@ -216,15 +223,15 @@ push to `main`. CI tests and builds it, then publishes release `vX.Y.Z`.
   fine. Starting with Windows turns on the tray app only. Watching still starts
   with your shortcut. To turn it off, untick *Start with Windows* in Settings.
 * **Zip users: unzip first.** If you run the exe straight from inside the zip,
-  Windows runs a temporary copy, so Phosphorous won't register that copy for
+  Windows runs a temporary copy, so Phosphorus won't register that copy for
   startup. The installer avoids this.
-* `Phosphorous.exe --quit` closes a running copy, which is handy for scripts.
+* `Phosphorus.exe --quit` closes a running copy, which is handy for scripts.
 
 ## The model and accuracy
 
 Recognition uses PP-OCRv4 (text detection and recognition) running on ONNX
 Runtime on the CPU. Those are pretrained OCR networks. On top of them sits a
-rule layer, `phosphorous/detector.py`, tuned on real review screenshots to find
+rule layer, `phosphorus/detector.py`, tuned on real review screenshots to find
 the tag and the question number. It tolerates OCR quirks such as `MyAnsWer:`,
 partly covered text, and numbers split across boxes.
 
@@ -250,7 +257,7 @@ It also runs negatives that must **not** trigger a capture: the tag erased,
 the page body only, and an empty desktop. Capture-now mode is checked separately,
 since it has to read the number with or without the tag.
 
-The answer reading (`phosphorous/options.py`) finds the round option buttons
+The answer reading (`phosphorus/options.py`) finds the round option buttons
 by template matching, keeps the ones lined up in one column, and measures how
 blue each one is. `tests/test_autopilot.py` runs the whole Show Answer → read
 → Hide Answer → sheet flow against a simulated review page that reacts to
@@ -272,7 +279,7 @@ to `main`:
 
 1. runs the unit tests and the accuracy gate on Windows
 2. builds the exe with PyInstaller and the installer with Inno Setup
-   (`installer/Phosphorous.iss`)
+   (`installer/Phosphorus.iss`)
 3. firewall-blocks the exe and Python, and proves the block works
 4. offline, it runs:
    * the accuracy gate
@@ -290,8 +297,8 @@ Locally on Windows (Python 3.12):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1
-# -> dist\Phosphorous\Phosphorous.exe (+ dist\Phosphorous-Setup.exe if Inno Setup 6 is installed)
+# -> dist\Phosphorus\Phosphorus.exe (+ dist\Phosphorus-Setup.exe if Inno Setup 6 is installed)
 ```
 
-Dev run: `pip install -r requirements-dev.txt`, then `python -m phosphorous`.
+Dev run: `pip install -r requirements-dev.txt`, then `python -m phosphorus`.
 Tests: `python -m pytest tests`.

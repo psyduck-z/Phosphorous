@@ -1,4 +1,4 @@
-"""Screen understanding for Phosphorous.
+"""Screen understanding for Phosphorus.
 
 Runs a local OCR model (PP-OCRv4 via ONNX Runtime, bundled with
 ``rapidocr_onnxruntime``) over an image and looks for the two things that

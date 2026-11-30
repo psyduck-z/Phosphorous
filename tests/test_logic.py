@@ -5,11 +5,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from phosphorous.capture import build_path
-from phosphorous.config import Config
-from phosphorous.detector import Detection, OcrItem, parse
-from phosphorous.hotkey import parse_hotkey
-from phosphorous.watcher import Watcher
+from phosphorus.capture import build_path
+from phosphorus.config import Config
+from phosphorus.detector import Detection, OcrItem, parse
+from phosphorus.hotkey import parse_hotkey
+from phosphorus.watcher import Watcher
 
 
 def item(text, x, y, w=160, h=20, conf=0.95):
@@ -281,7 +281,7 @@ class LabelDetector:
 
 
 def test_capture_now_finds_question_on_second_monitor(tmp_path):
-    from phosphorous.manual import capture_now
+    from phosphorus.manual import capture_now
     g = MultiGrabber(["browser", "exam"])
     det = LabelDetector(g, {"exam": (12, "")})
     r = capture_now(Config(), det, g, tmp_path)
@@ -289,7 +289,7 @@ def test_capture_now_finds_question_on_second_monitor(tmp_path):
 
 
 def test_capture_now_never_drops_a_press(tmp_path):
-    from phosphorous.manual import capture_now
+    from phosphorus.manual import capture_now
     g = MultiGrabber(["desktop"])
     det = LabelDetector(g, {})
     r = capture_now(Config(if_exists="skip"), det, g, tmp_path, now=lambda: 0)
@@ -307,7 +307,7 @@ def test_capture_now_never_drops_a_press(tmp_path):
 
 
 def test_capture_now_uses_cursor_monitor_when_nothing_found(tmp_path):
-    from phosphorous.manual import capture_now, monitor_at
+    from phosphorus.manual import capture_now, monitor_at
     g = MultiGrabber(["left", "right"])
     assert monitor_at(g.monitors(), (150, 10)) == 1
     r = capture_now(Config(), LabelDetector(g, {}), g, tmp_path, cursor=(150, 10))
@@ -323,7 +323,7 @@ def test_manual_capture_stops_watcher_duplicate(tmp_path):
 # ---- problems are reported, not swallowed ------------------------------------
 
 def test_failed_save_is_reported_and_retried(tmp_path, monkeypatch):
-    import phosphorous.watcher as wmod
+    import phosphorus.watcher as wmod
 
     w, g, _ = make_watcher(tmp_path)
     errors = []
@@ -342,8 +342,8 @@ def test_failed_save_is_reported_and_retried(tmp_path, monkeypatch):
 
 
 def test_manual_capture_reports_save_errors(tmp_path, monkeypatch):
-    import phosphorous.manual as mmod
-    from phosphorous.manual import ManualCapturer
+    import phosphorus.manual as mmod
+    from phosphorus.manual import ManualCapturer
 
     g = MultiGrabber(["exam"])
     errors, done = [], []
@@ -358,7 +358,7 @@ def test_manual_capture_reports_save_errors(tmp_path, monkeypatch):
 
 
 def test_hotkey_errors_are_collected():
-    from phosphorous.hotkey import HotkeyListener
+    from phosphorus.hotkey import HotkeyListener
 
     seen = []
     h = HotkeyListener([], on_error=seen.append)
@@ -369,7 +369,7 @@ def test_hotkey_errors_are_collected():
 def test_faint_popup_defaults_are_upgraded_once(tmp_path, monkeypatch):
     import json
 
-    import phosphorous.config as cmod
+    import phosphorus.config as cmod
 
     monkeypatch.setattr(cmod, "data_dir", lambda: tmp_path)
     (tmp_path / "config.json").write_text(json.dumps(
@@ -387,7 +387,7 @@ def test_faint_popup_defaults_are_upgraded_once(tmp_path, monkeypatch):
 def test_old_shortcuts_become_taps_but_custom_ones_stay(tmp_path, monkeypatch):
     import json
 
-    import phosphorous.config as cmod
+    import phosphorus.config as cmod
 
     monkeypatch.setattr(cmod, "data_dir", lambda: tmp_path)
     (tmp_path / "config.json").write_text(json.dumps(
@@ -397,3 +397,22 @@ def test_old_shortcuts_become_taps_but_custom_ones_stay(tmp_path, monkeypatch):
     c.toast_corner = "right"
     c.save()
     assert cmod.Config.load().toast_corner == "right"  # migrated once only
+
+
+def test_settings_move_over_from_the_old_name(tmp_path, monkeypatch):
+    import phosphorus.config as cmod
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(cmod.sys, "platform", "linux")
+    old = tmp_path / "Phosphorous"
+    old.mkdir()
+    (old / "config.json").write_text('{"save_folder": "D:/shots", "version": 6}')
+    (old / "logo.png").write_bytes(b"png")
+    d = cmod.data_dir()
+    assert d == tmp_path / "Phosphorus"
+    assert (d / "logo.png").read_bytes() == b"png"
+    assert cmod.Config.load().save_folder == "D:/shots"
+    (d / "config.json").write_text('{"save_folder": "E:/new", "version": 6}')
+    old.mkdir()
+    (old / "config.json").write_text('{"save_folder": "D:/shots", "version": 6}')
+    assert cmod.Config.load().save_folder == "E:/new"  # only once: never over newer settings

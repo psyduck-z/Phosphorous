@@ -8,15 +8,15 @@
 * Secure connections are checked by Windows itself (``truststore``), like a
   browser does, so a PC whose certificate list Python can't read, or a network
   that inspects HTTPS with its own certificate, still works.
-* ``download()`` fetches Phosphorous-windows.zip and verifies its SHA-256
+* ``download()`` fetches Phosphorus-windows.zip and verifies its SHA-256
   against the digest GitHub publishes for the asset (or the ``.sha256`` file
   next to it on the release).
 * ``apply()`` unpacks it and hands over to a small PowerShell helper that waits
-  for Phosphorous to exit, swaps in the new files (rolling back if anything
-  fails), and starts the new version. Only Phosphorous' own files are touched.
-* A release without that zip but with a Setup.exe (the app was renamed to
-  Phosphorus in 0.6.0) is installed by running the installer silently instead:
-  it moves the app to its new folder and name, and starts it again.
+  for Phosphorus to exit, swaps in the new files (rolling back if anything
+  fails), and starts the new version. Only Phosphorus' own files are touched.
+* A release without that zip but with a Setup.exe is installed by running the
+  installer silently instead, which starts the app again afterwards. (That's
+  how versions from before the rename to Phosphorus move over.)
 """
 
 from __future__ import annotations
@@ -42,16 +42,14 @@ from . import __version__
 
 log = logging.getLogger(__name__)
 
-ASSET_NAME = "Phosphorous-windows.zip"
-# What a release may offer, best first. The renamed app's installer (0.6.0+)
-# wins over a zip with the old name, which those releases carry only to bring
-# older versions up to this one.
-CANDIDATES = (("Phosphorus-Setup.exe", "setup"), (ASSET_NAME, "zip"),
-              ("Phosphorous-Setup.exe", "setup"))
+ASSET_NAME = "Phosphorus-windows.zip"
+# What a release may offer, best first. (Releases also carry a zip with the old
+# "Phosphorous" name, only to bring versions from before the rename up.)
+CANDIDATES = ((ASSET_NAME, "zip"), ("Phosphorus-Setup.exe", "setup"))
 API = "https://api.github.com/repos/{repo}/releases/latest"
 LATEST_PAGE = "https://github.com/{repo}/releases/latest"
 DOWNLOAD = "https://github.com/{repo}/releases/download/{tag}/{name}"
-UA = f"Phosphorous-updater/{__version__}"
+UA = f"Phosphorus-updater/{__version__}"
 
 
 @dataclass
@@ -249,7 +247,7 @@ def download(info: UpdateInfo, dest_dir: Path,
 
 
 def extract(zip_path: Path, staging: Path) -> Path:
-    """Unzip and return the folder that contains Phosphorous.exe."""
+    """Unzip and return the folder that contains Phosphorus.exe."""
     if staging.exists():
         shutil.rmtree(staging)
     with zipfile.ZipFile(zip_path) as z:
@@ -260,15 +258,15 @@ def extract(zip_path: Path, staging: Path) -> Path:
             if n.startswith(("/", "\\")) or ".." in Path(n).parts:
                 raise ValueError(f"Unsafe path in update: {n}")
         z.extractall(staging)
-    for exe in staging.rglob("Phosphorous.exe"):
+    for exe in staging.rglob("Phosphorus.exe"):
         return exe.parent
-    raise ValueError("Update archive does not contain Phosphorous.exe")
+    raise ValueError("Update archive does not contain Phosphorus.exe")
 
 
 HELPER = r'''
 param([string]$App, [string]$New, [int]$WaitPid, [string]$Log, [int]$Relaunch)
 function Say($m) { Add-Content -Path $Log -Value ("{0:u} updater: {1}" -f (Get-Date), $m) }
-Say "waiting for Phosphorous (pid $WaitPid) to close"
+Say "waiting for Phosphorus (pid $WaitPid) to close"
 try { Wait-Process -Id $WaitPid -Timeout 60 -ErrorAction SilentlyContinue } catch {}
 Start-Sleep -Milliseconds 500
 $moved = @()
@@ -294,7 +292,7 @@ try {
     }
   }
 }
-if ($Relaunch -eq 1) { Start-Process -FilePath (Join-Path $App "Phosphorous.exe") -WorkingDirectory $App }
+if ($Relaunch -eq 1) { Start-Process -FilePath (Join-Path $App "Phosphorus.exe") -WorkingDirectory $App }
 '''
 
 

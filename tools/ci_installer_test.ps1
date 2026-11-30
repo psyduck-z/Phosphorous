@@ -1,13 +1,14 @@
-# Installer test on a real Windows machine: install, run, second launch,
-# upgrade over a running copy, --quit, uninstall over a running copy.
-#   pwsh tools/ci_installer_test.ps1 -Setup dist\Phosphorous-Setup.exe
-param([Parameter(Mandatory)][string]$Setup)
+# Installer test on a real Windows machine: upgrade from the old "Phosphorous"
+# (0.5.3, the real release), install, run, second launch, upgrade over a running
+# copy, --quit, uninstall over a running copy.
+#   pwsh tools/ci_installer_test.ps1 -Setup dist\Phosphorus-Setup.exe -OldSetup Phosphorous-Setup.exe
+param([Parameter(Mandatory)][string]$Setup, [string]$OldSetup)
 $ErrorActionPreference = "Stop"
 $Setup = (Resolve-Path $Setup).Path
-$dir = "$env:LOCALAPPDATA\Programs\Phosphorous"
-$exe = "$dir\Phosphorous.exe"
-$log = "$env:APPDATA\Phosphorous\phosphorous.log"
-$lnk = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Phosphorous.lnk"
+$dir = "$env:LOCALAPPDATA\Programs\Phosphorus"
+$exe = "$dir\Phosphorus.exe"
+$log = "$env:APPDATA\Phosphorus\phosphorus.log"
+$lnk = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Phosphorus.lnk"
 $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $uninstKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{9FFB98C1-DAF4-4E24-BCC5-F76DBFB38C46}_is1"
 
@@ -28,8 +29,48 @@ function Install {
   if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 40; throw "setup failed ($($p.ExitCode))" }
 }
 
-Get-Process Phosphorous -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process Phosphorus -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep 2
+
+# 0) upgrade from the old name: the real 0.5.3 "Phosphorous", installed and running,
+#    with your settings and start-with-Windows on
+if ($OldSetup) {
+  $OldSetup = (Resolve-Path $OldSetup).Path
+  Remove-Item "$env:APPDATA\Phosphorus" -Recurse -Force -ErrorAction SilentlyContinue  # left by earlier steps
+  $oldDir = "$env:LOCALAPPDATA\Programs\Phosphorous"
+  $oldData = "$env:APPDATA\Phosphorous"
+  $oldLnk = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Phosphorous.lnk"
+  $p = Start-Process $OldSetup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
+  if ($p.ExitCode -ne 0) { throw "old setup failed ($($p.ExitCode))" }
+  New-Item -ItemType Directory "$env:RUNNER_TEMP\my-shots" -Force | Out-Null
+  @{ save_folder = "$env:RUNNER_TEMP\my-shots"; hotkey = "alt x2"; version = 6 } | ConvertTo-Json |
+    Set-Content "$oldData\config.json"
+  $old = Start-Process "$oldDir\Phosphorous.exe" -PassThru
+  for ($i = 0; $i -lt 60 -and -not ((Get-ItemProperty $runKey).Phosphorous); $i++) { Start-Sleep 1 }
+  if (-not (Get-ItemProperty $runKey).Phosphorous) { throw "old app never registered start-with-Windows" }
+  Start-Sleep 3
+  Write-Host "Old Phosphorous 0.5.3 installed and running"
+
+  Install
+  if (-not $old.WaitForExit(10000)) { throw "installer did not close the old Phosphorous" }
+  if (Test-Path $oldDir) { Get-ChildItem $oldDir -Recurse | Select-Object -First 10 | Format-Table FullName; throw "old folder left behind" }
+  if (Test-Path $oldLnk) { throw "old Start menu shortcut left behind" }
+  if (-not (Test-Path $lnk)) { throw "no Phosphorus Start menu shortcut" }
+  $k = Get-ItemProperty $uninstKey
+  if ($k.DisplayName -notlike "Phosphorus*" -or $k.InstallLocation.TrimEnd("\") -ne $dir) {
+    throw "Apps entry not moved over: $($k.DisplayName) at $($k.InstallLocation)" }
+  $run = Get-ItemProperty $runKey
+  if ($run.Phosphorous) { throw "old Run entry left behind" }
+  if ($run.Phosphorus -ne "`"$exe`"") { throw "start-with-Windows not moved over: $($run.Phosphorus)" }
+  $app = Start-App
+  $cfg = Get-Content "$env:APPDATA\Phosphorus\config.json" | ConvertFrom-Json
+  if ($cfg.save_folder -ne "$env:RUNNER_TEMP\my-shots" -or $cfg.hotkey -ne "alt x2") {
+    throw "settings not moved over: $($cfg.save_folder) / $($cfg.hotkey)" }
+  if (Test-Path $oldData) { Write-Host "(old settings folder still there: $((Get-ChildItem $oldData).Name -join ', '))" }
+  Stop-Process -Id $app.Id -Force; Start-Sleep 2
+  Remove-Item "$env:APPDATA\Phosphorus\config.json"   # the rest of the test starts fresh
+  Write-Host "Upgrade from the old name (folder, shortcut, Apps entry, autostart, settings) OK"
+}
 
 # 1) fresh install
 Install
@@ -40,7 +81,7 @@ Write-Host "Installed $v -> $dir"
 
 # 2) runs, registers start-with-Windows at the installed path
 $app = Start-App
-$cmd = (Get-ItemProperty $runKey).Phosphorous
+$cmd = (Get-ItemProperty $runKey).Phosphorus
 if ($cmd -ne "`"$exe`"") { Fail "Run entry wrong: $cmd" }
 
 # 3) launching it again opens Settings in the running copy instead of a duplicate
@@ -71,11 +112,11 @@ if ($p.ExitCode -ne 0) { throw "silent setup failed ($($p.ExitCode))" }
 if (-not $app.WaitForExit(5000)) { Fail "installer did not close the running app" }
 for ($i = 0; $i -lt 60 -and (Count "ready \(hotkey") -le $before; $i++) { Start-Sleep 1 }
 if ((Count "ready \(hotkey") -le $before) { Fail "app was not started again after /launch=1" }
-Get-Process Phosphorous -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process Phosphorus -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep 2
 Write-Host "Silent install with /launch=1 restarts the app OK"
 
-# 5) Phosphorous.exe --quit closes the running copy cleanly
+# 5) Phosphorus.exe --quit closes the running copy cleanly
 $app = Start-App
 $q = Start-Process $exe -ArgumentList "--quit" -Wait -PassThru
 if ($q.ExitCode -ne 0) { Fail "--quit returned $($q.ExitCode)" }
@@ -90,7 +131,7 @@ for ($i = 0; $i -lt 60 -and (Test-Path $dir); $i++) { Start-Sleep 1 }  # the uni
 if (Test-Path $dir) { Get-ChildItem $dir -Recurse | Select-Object -First 20 | Format-Table FullName; throw "install folder still there" }
 if (-not $app.HasExited) { throw "uninstall left the app running" }
 if (Test-Path $lnk) { throw "Start menu shortcut left behind" }
-if ((Get-ItemProperty $runKey).PSObject.Properties.Name -contains "Phosphorous") { throw "Run entry left behind" }
+if ((Get-ItemProperty $runKey).PSObject.Properties.Name -contains "Phosphorus") { throw "Run entry left behind" }
 if (Test-Path $uninstKey) { throw "uninstall entry left behind" }
-if (-not (Test-Path "$env:APPDATA\Phosphorous\config.json")) { throw "user settings were deleted" }
+if (-not (Test-Path "$env:APPDATA\Phosphorus\config.json")) { throw "user settings were deleted" }
 Write-Host "Installer OK"

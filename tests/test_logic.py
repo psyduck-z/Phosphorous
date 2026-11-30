@@ -61,6 +61,14 @@ def test_review_sequence_fallback():
     assert d and d.question == 27
 
 
+def test_header_merged_with_review_sequence():
+    # a small crop reads the two header rows as one line: "...sequence27" + "27of35"
+    items = [item("Questic", 386, 6, 58, 18), item("27of35", 455, 0, 133, 35),
+             item("lew Sequence 27", 451, 27, 61, 14), item("MyAnswer:INCORRECT", 85, 54)]
+    d = parse(items, require_tag=False)
+    assert d and d.question == 27 and d.total == 35
+
+
 def test_status_filter():
     items = [item("Question 3 of 35", 400, 5), item("My Answer : CORRECT", 90, 60)]
     assert parse(items, {"INCORRECT"}) is None

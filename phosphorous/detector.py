@@ -55,6 +55,15 @@ class Line:
         return compact(self.text)
 
     @property
+    def pieces(self) -> str:
+        """Like compact, but with the OCR pieces kept apart ("|"), so numbers from
+        two pieces can't run together ("sequence27" + "27of35")."""
+        return "|".join(compact(i.text) for i in sorted(self.items, key=lambda i: i.box[0]))
+
+    def variants(self) -> list[str]:
+        return [self.compact] if len(self.items) == 1 else [self.compact, self.pieces]
+
+    @property
     def conf(self) -> float:
         return min(i.conf for i in self.items)
 
@@ -196,12 +205,12 @@ def parse(items: list[OcrItem], statuses: set[str] | None = None,
     # ---- "Review Sequence N" (secondary evidence) -------------------------
     sequences: list[int] = []
     for line in lines:
-        sequences += [int(x) for x in SEQUENCE_RE.findall(line.compact)]
+        found = [SEQUENCE_RE.findall(v) for v in line.variants()]
+        sequences += [int(x) for x in max(found, key=len)]
 
     # ---- "Question N of M" ------------------------------------------------
     best: tuple[float, int, int | None, Line] | None = None
-    for line in lines:
-        c = line.compact
+    for line, c in ((ln, v) for ln in lines for v in ln.variants()):
         for m in QUESTION_RE.finditer(c):
             q, tot = int(m.group(1)), int(m.group(2))
             if q < 1:
@@ -219,7 +228,9 @@ def parse(items: list[OcrItem], statuses: set[str] | None = None,
                 score -= 0.5
             if q in sequences:
                 score += 2.0
-            if len(c) > 24:  # long sentence, e.g. "fall by 2 of 3 parts..."
+            a = c.rfind("|", 0, m.start()) + 1
+            b = c.find("|", m.end())
+            if len(c[a:b if b >= 0 else len(c)]) > 24:  # long sentence: "fall by 2 of 3 parts..."
                 score -= 3.0
             if tag_box and line.box[1] < tag_box[1]:  # header sits above the tag
                 score += 0.5

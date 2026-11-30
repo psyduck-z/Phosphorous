@@ -13,8 +13,9 @@ Per monitor, every ``scan_interval_s``:
 4. Each question number is saved once: never twice in a session, and (by
    default, ``if_exists="skip"``) not at all if its file is already in the
    folder - e.g. after a manual capture, or when watching is restarted.
-5. Right after that, the autopilot (if on) writes the answer in Answers.xlsx,
-   reveals the right one for wrong answers, and moves to the next question.
+5. Right after that, the autopilot (if on) writes the answer in Answers.xlsx
+   and, for wrong answers, reveals the right one (Show Answer, then Hide
+   Answer). If you moved on half-way, it's done when you come back to it.
 """
 
 from __future__ import annotations
@@ -70,6 +71,10 @@ class Session:
     folder: Path
     saved: set[int] = field(default_factory=set)
     handled: set[int] = field(default_factory=set)  # autopilot done with it
+    tries: dict[int, int] = field(default_factory=dict)
+
+
+MAX_TRIES = 3  # per question, when the page keeps moving on mid-way
 
 
 class Watcher(threading.Thread):
@@ -214,6 +219,10 @@ class Watcher(threading.Thread):
         except Exception:
             log.exception("Autopilot failed on Q%s", det.question)
             return
+        if out.retry:
+            n = session.tries[det.question] = session.tries.get(det.question, 0) + 1
+            if n < MAX_TRIES:
+                session.handled.discard(det.question)  # again when it's back on screen
         try:
             self.on_answer(out)
         except Exception:

@@ -27,6 +27,8 @@ GAP = 40
 BUTTON = (880, 596, 985, 640)
 BLUE = (66, 144, 222)
 FAINT = (170, 200, 240)
+GREEN = (52, 168, 83)
+ROW = "row"  # the right answer's row gets a green background and a tick, no dot
 
 
 def radio(d: ImageDraw.ImageDraw, cx: int, cy: int, r: int = 14, dot=None) -> None:
@@ -41,13 +43,13 @@ class Page:
     """One question of the review, as the browser would show it."""
 
     def __init__(self, q=16, total=35, status="INCORRECT", n=5, mine=2, correct=1, view=None,
-                 keep_mine=True, mark=FAINT, has_hide=True, reveal_works=True):
+                 keep_mine=True, mark=FAINT, has_hide=True, reveal_works=True, revealed=False):
         self.q, self.total, self.status = q, total, status
         self.n, self.mine, self.correct = n, mine, correct
         self.view = view or n  # options visible without scrolling
         self.keep_mine, self.mark = keep_mine, mark
         self.has_hide, self.reveal_works = has_hide, reveal_works
-        self.revealed = False
+        self.revealed = revealed
         self.scroll = 0
 
     @property
@@ -75,7 +77,11 @@ class Page:
             if i == self.mine and (not self.revealed or self.keep_mine):
                 dot = BLUE
             if self.revealed and i == self.correct:
-                dot = self.mark
+                if self.mark == ROW:
+                    td.rectangle([4, cy - 17, 455, cy + 17], fill=(214, 240, 220))
+                    td.line([(430, cy), (437, cy + 7), (450, cy - 8)], fill=GREEN, width=3)
+                else:
+                    dot = self.mark
             radio(td, 22, cy, dot=dot)
             td.text((56, cy - 6), f"Option {i + 1}: {(i * 37 + 11) % 97} widgets", fill=(0, 0, 0))
         img.paste(tall.crop((0, self.scroll, 460, self.scroll + pane_h)), (520, PANE_TOP))
@@ -98,6 +104,10 @@ class Review:
         self.clicks: list[tuple[int, int]] = []
         self.scrolls: list[int] = []
         self.t = 0.0
+        self.grabs = 0
+        self.on_grab = None   # (n) -> None: you doing something between screenshots
+        self.on_click = None  # (n) -> None
+        self.held = False     # you're holding a mouse button
 
     @property
     def page(self) -> Page:
@@ -107,13 +117,17 @@ class Review:
     def click(self, x, y):
         self.clicks.append((x, y))
         x0, y0, x1, y1 = BUTTON
-        if not (x0 <= x <= x1 and y0 <= y <= y1):
-            return
-        p = self.page
-        if not p.revealed:
-            p.revealed = p.reveal_works
-        elif p.has_hide:
-            p.revealed = False
+        if x0 <= x <= x1 and y0 <= y <= y1:
+            p = self.page
+            if not p.revealed:
+                p.revealed = p.reveal_works
+            elif p.has_hide:
+                p.revealed = False
+        if self.on_click:
+            self.on_click(len(self.clicks))
+
+    def busy(self):
+        return self.held
 
     def scroll(self, x, y, notches):
         self.scrolls.append(notches)
@@ -126,6 +140,9 @@ class Review:
         return [{"left": 0, "top": 0, "width": W, "height": H}]
 
     def grab(self, mon):
+        self.grabs += 1
+        if self.on_grab:
+            self.on_grab(self.grabs)
         return self.page.render()
 
     # OCR / detection
@@ -340,3 +357,86 @@ def test_watcher_saves_then_answers_once_per_question(tmp_path):
     assert len(review.clicks) == 4  # Show + Hide on the two wrong ones, nothing else
     sheet = AnswerSheet(tmp_path)
     assert [sheet.get(q).correct for q in (16, 17, 18)] == ["E", "B", "D"]
+
+
+# ---- refinements: other marks, answer already open, you moving on -------------------------
+
+@pytest.mark.parametrize("mark", [GREEN, ROW])
+def test_answer_marked_some_other_way(tmp_path, mark):
+    # not blue: a green dot, or a highlighted row with a tick
+    review = Review([Page(mine=0, correct=3, mark=mark)])
+    out = handle(pilot(review, tmp_path), review, tmp_path)
+    assert (out.mine, out.correct, out.hidden) == ("A", "D", True)
+
+
+def test_answer_you_opened_yourself_is_read_and_left_open(tmp_path):
+    review = Review([Page(mine=1, correct=4, revealed=True)])
+    out = handle(pilot(review, tmp_path), review, tmp_path)
+    assert (out.mine, out.correct) == ("B", "E")
+    assert review.clicks == [] and review.page.revealed
+
+
+def test_moving_on_before_show_answer_clicks_nothing(tmp_path):
+    review = Review([Page(q=16, mine=2, correct=4), Page(q=17, mine=0, correct=1)])
+    review.on_grab = lambda n: setattr(review, "i", 1) if n == 2 else None
+    out = handle(pilot(review, tmp_path), review, tmp_path)
+    assert out.retry and review.clicks == []
+    assert not review.pages[1].revealed
+    row = AnswerSheet(tmp_path).get(16)
+    assert (row.mine, row.correct) == ("C", "")  # your answer is kept, the right one later
+
+
+def test_moving_on_during_show_answer_doesnt_read_or_hide_the_next_one(tmp_path):
+    review = Review([Page(q=16, mine=2, correct=4), Page(q=17, mine=0, correct=1)])
+    review.on_click = lambda n: setattr(review, "i", 1)  # you clicked Next at the same time
+    out = handle(pilot(review, tmp_path), review, tmp_path)
+    assert out.retry and out.correct == ""
+    assert len(review.clicks) == 1  # no Hide Answer on Q17
+    assert not review.pages[1].revealed
+    assert AnswerSheet(tmp_path).get(17).correct == ""
+
+
+def test_moving_on_before_hide_answer(tmp_path):
+    review = Review([Page(q=16, mine=2, correct=4), Page(q=17, mine=0, correct=1)])
+    after_click = {}
+
+    def grabbed(n):
+        if after_click and n == after_click["n"] + 3:  # page shown, read... then you move on
+            review.i = 1
+
+    review.on_click = lambda n: after_click.setdefault("n", review.grabs)
+    review.on_grab = grabbed
+    out = handle(pilot(review, tmp_path), review, tmp_path)
+    assert out.correct == "E" and not out.hidden and "moved on" in out.note
+    assert len(review.clicks) == 1 and not review.pages[1].revealed
+
+
+def test_no_click_while_you_hold_the_mouse(tmp_path):
+    review = Review([Page()])
+    review.held = True
+    out = handle(pilot(review, tmp_path), review, tmp_path)
+    assert out.retry and review.clicks == [] and "mouse" in out.note
+
+
+def test_watcher_does_it_when_you_come_back(tmp_path):
+    review = Review([Page(q=16, mine=2, correct=4), Page(q=17, status="CORRECT", mine=1)])
+    cfg = Config(save_folder=str(tmp_path), full_scan_interval_s=0.0, confirm_scans=2)
+    ap = Autopilot(cfg, review, review, sleep=review.sleep, clock=review.clock)
+    ap._ocr = review.ocr_items
+    w = Watcher(cfg, review, lambda: review, autopilot=ap)
+    w.grabber = review
+    w.activate(tmp_path)
+    review.held = True  # busy with the mouse while Q16 comes up
+    for _ in range(3):
+        w.tick()
+    assert review.clicks == [] and AnswerSheet(tmp_path).get(16).correct == ""
+    review.held = False
+    review.i = 1
+    for _ in range(3):
+        w.tick()
+    review.i = 0  # back to Q16
+    for _ in range(4):
+        w.tick()
+    assert AnswerSheet(tmp_path).get(16).correct == "E"
+    assert len(review.clicks) == 2
+    assert sorted(p.name for p in tmp_path.glob("*.png")) == ["Q16.png", "Q17.png"]

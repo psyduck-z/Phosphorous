@@ -318,6 +318,8 @@ class Mouse:
             u.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
             u.mouse_event.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.DWORD,
                                       wintypes.DWORD, ctypes.c_size_t]
+            u.GetAsyncKeyState.argtypes = [ctypes.c_int]
+            u.GetAsyncKeyState.restype = ctypes.c_short
             self._u = u
 
     def _at(self, x: int, y: int, *events: tuple[int, int]) -> None:
@@ -332,6 +334,22 @@ class Mouse:
         time.sleep(0.05)
         if back is not None:
             self._u.SetCursorPos(*back)
+
+    def busy(self) -> bool:
+        """You're using the mouse: a button is held, or the pointer is moving.
+
+        (Typing doesn't count - you may be taking notes in another window.)
+        """
+        if not IS_WIN:
+            return False
+        try:
+            if any(self._u.GetAsyncKeyState(vk) & 0x8000 for vk in (0x01, 0x02, 0x04)):
+                return True
+            p = cursor_pos()
+            time.sleep(0.08)
+            return p is not None and cursor_pos() != p
+        except Exception:
+            return False
 
     def click(self, x: int, y: int) -> None:
         self._at(x, y, (self.LEFTDOWN, 0), (self.LEFTUP, 0))

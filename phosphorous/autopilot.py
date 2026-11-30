@@ -5,14 +5,18 @@ For every question the watcher saves (screenshot first, always):
 1. Read which option you picked (the blue dot) from the screenshot.
 2. CORRECT: that's the right answer too. Nothing is clicked.
    INCORRECT: click "Show Answer", wait for the page to change, and see which
-   option turned blue. If none of the visible ones did, scroll the answer list
-   and keep looking (long answer lists), then scroll back. Then click the same
-   button again (it now says "Hide Answer") so the page is back as it was.
+   option got marked (blue; otherwise the one whose row changed). If none of
+   the visible ones did, scroll the answer list and keep looking (long answer
+   lists), then scroll back. Then click the same button again (it now says
+   "Hide Answer") so the page is back as it was.
+   If you opened the answer yourself, it's read as it is and left open.
 3. Write Question / Result / My answer / Correct answer to Answers.xlsx.
 
-Moving to the next question is up to you. Only buttons whose text is read on
-screen ("Show Answer", "Hide Answer") are ever clicked, and the mouse pointer
-is put back afterwards.
+Moving to the next question is up to you, and you win: before every click the
+page is checked to still be the same question, and nothing is clicked while
+you're holding a mouse button. If you moved on, the question is done again
+when you come back to it. Only buttons whose text is read on screen ("Show
+Answer", "Hide Answer") are ever clicked, and the pointer is put back afterwards.
 """
 
 from __future__ import annotations
@@ -39,6 +43,7 @@ HIDE_RE = re.compile(r"^(hide|close)(the)?answ?[e3]?rs?$")
 LABEL_RE = re.compile(r"correctansw?[e3]?r?[:;.|]*\(?([a-h])\)?(?![a-z0-9])")
 
 MAX_SCROLLS = 6
+IDLE_WAIT = 3.0  # how long to wait for you to let go of the mouse before a click
 
 
 @dataclass
@@ -49,6 +54,7 @@ class Outcome:
     correct: str = ""
     revealed: bool = False
     hidden: bool = False  # "Hide Answer" clicked afterwards
+    retry: bool = False   # the page moved on half-way: do it again when it's back
     note: str = ""
     sheet_error: str = ""
 
@@ -59,6 +65,17 @@ def frame_changed(a: np.ndarray, b: np.ndarray, min_pixels: int = 40) -> bool:
         return True
     d = np.abs(a[::2, ::2].astype(np.int16) - b[::2, ::2].astype(np.int16)).max(axis=2)
     return int(np.count_nonzero(d > 24)) >= min_pixels
+
+
+def _similar(a: np.ndarray, b: np.ndarray, limit: float = 3.0) -> bool:
+    """Roughly the same screen (a page change moves the thumbnail much more)."""
+    if a.shape != b.shape:
+        return False
+    h, w = a.shape[:2]
+    sy, sx = max(1, h // 54), max(1, w // 96)
+    ta = a[::sy, ::sx].mean(axis=2, dtype=np.float32)
+    tb = b[::sy, ::sx].mean(axis=2, dtype=np.float32)
+    return float(np.abs(ta - tb).mean()) <= limit
 
 
 class Autopilot:
@@ -109,19 +126,7 @@ class Autopilot:
                 out.correct = sheet.get(det.question).correct
                 out.note = "answer already in the sheet"
             else:
-                after = self._reveal(grabber, mon, frame)
-                if after is None:
-                    out.note = "no Show Answer button found"
-                else:
-                    out.revealed = True
-                    idx = self._read_correct(grabber, mon, frame, after, det, mine)
-                    out.correct = op.letter(idx) or "?"
-                    if idx is None:
-                        out.note = "couldn't tell which answer is marked"
-                        self._keep_for_diagnosis(after, det)
-                    out.hidden = self._hide(grabber, mon, after)
-                    if not out.hidden:
-                        out.note = (out.note + "; " if out.note else "") + "no Hide Answer button"
+                self._wrong(grabber, mon, frame, det, opts, mine, out)
         result = {"CORRECT": "✓", "INCORRECT": "✗"}.get(det.status, "")
         sheet.record(det.question, result=result, mine=out.mine, correct=out.correct)
         out.sheet_error = sheet.error
@@ -130,12 +135,49 @@ class Autopilot:
         return out
 
     # ---- steps --------------------------------------------------------------------------
-    def _reveal(self, grabber, mon, frame) -> np.ndarray | None:
-        btn = self.find_button(frame, SHOW_RE)
-        if btn is None:
-            return None
-        for _ in range(2):  # a click can get lost while the page is busy
+    def _wrong(self, grabber, mon, frame, det: Detection, opts, mine, out: Outcome) -> None:
+        show = self.find_button(frame, SHOW_RE)
+        if show is None:
+            if self.find_button(frame, HIDE_RE) is not None:
+                # you opened it yourself: read it as it is and leave it open
+                m, idx = op.split_shown([op.blueness(frame, o) for o in opts], mine)
+                out.mine = out.mine or op.letter(m)
+                out.correct = op.letter(idx) or "?"
+                out.note = "answer was already showing"
+                if idx is None:
+                    self._keep_for_diagnosis(frame, det)
+            else:
+                out.note = "no Show Answer button found"
+            return
+        if not self._wait_idle():
+            out.note, out.retry = "you were using the mouse: Show Answer not clicked", True
+            return
+        if not self._ready(grabber, mon, frame, det):
+            out.note, out.retry = "page changed before Show Answer", True
+            return
+        after = self._reveal(grabber, mon, frame, show)
+        if after is None:
+            out.note = "Show Answer didn't change the page"
+            return
+        out.revealed = True
+        if not self._same_question(after, frame, det):
+            out.note, out.retry = "you moved on before the answer showed", True
+            return
+        idx = self._read_correct(grabber, mon, frame, after, det, mine)
+        out.correct = op.letter(idx) or "?"
+        if idx is None:
+            out.note = "couldn't tell which answer is marked"
+            self._keep_for_diagnosis(after, det)
+        hide = self._hide(grabber, mon, after, det)
+        out.hidden = hide == ""
+        if hide:
+            out.note = (out.note + "; " if out.note else "") + hide
+
+    def _reveal(self, grabber, mon, frame, btn) -> np.ndarray | None:
+        for attempt in range(2):  # a click can get lost while the page is busy
             if not self.alive():
+                return None
+            if attempt and not (self._wait_idle() and self._ready(grabber, mon, frame, None)):
                 return None
             self._click(mon, btn)
             after = self._wait_change(grabber, mon, frame, timeout=4.0)
@@ -163,6 +205,11 @@ class Autopilot:
         idx = op.pick_correct(score_a, mine, score_b)
         if idx is not None:
             return idx
+        if score_b is not None:  # not blue: the option whose row changed (tick, colour...)
+            idx = op.pick_changed(op.row_change(before, after, opts_a), mine)
+            if idx is not None:
+                log.info("Correct answer read from the row that changed")
+                return idx
         if any(s >= op.FAINT for i, s in enumerate(score_a) if i != mine):
             return None  # something is marked but ambiguous: don't scroll and guess
         return self._scroll_search(grabber, mon, after, opts_a, mine)
@@ -209,18 +256,54 @@ class Autopilot:
                 self._wait_change(grabber, mon, cur, timeout=1.0)
         return found
 
-    def _hide(self, grabber, mon, frame) -> bool:
-        """Click "Hide Answer" so the page is back the way it was."""
+    def _hide(self, grabber, mon, after, det: Detection) -> str:
+        """Click "Hide Answer" so the page is back the way it was. "" when done."""
         if not self.alive():
-            return False
-        btn = self.find_button(frame, HIDE_RE)
+            return "stopped before Hide Answer"
+        if not self._wait_idle():
+            return "you were using the mouse: Hide Answer not clicked"
+        now = grabber.grab(mon)
+        if frame_changed(after, now) and not self._same_question(now, after, det):
+            return "you moved on before Hide Answer"
+        btn = self.find_button(now, HIDE_RE)
         if btn is None:
-            return False
+            return "no Hide Answer button"
         self._click(mon, btn)
-        self._wait_change(grabber, mon, frame, timeout=3.0)
-        return True
+        self._wait_change(grabber, mon, now, timeout=3.0)
+        return ""
 
     # ---- helpers ------------------------------------------------------------------------
+    def _wait_idle(self) -> bool:
+        """Don't click while you're holding a mouse button or moving the pointer."""
+        busy = getattr(self.mouse, "busy", None)
+        if busy is None:
+            return True
+        end = self.clock() + IDLE_WAIT
+        while busy():
+            if self.clock() >= end or not self.alive():
+                return False
+            self.sleep(0.1)
+        return True
+
+    def _ready(self, grabber, mon, frame, det: Detection | None) -> bool:
+        """Is the question from ``frame`` still on screen?"""
+        now = grabber.grab(mon)
+        if not frame_changed(frame, now):
+            return True
+        return det is not None and self._same_question(now, frame, det)
+
+    def _same_question(self, img: np.ndarray, ref: np.ndarray, det: Detection) -> bool:
+        """Does ``img`` still show question ``det.question``? (read from its header)"""
+        h, w = img.shape[:2]
+        d = None
+        try:
+            d = self.detector.detect(img, det.rois(w, h), require_tag=False)
+        except Exception:
+            log.exception("Could not re-read the question number")
+        if d is not None:
+            return d.question == det.question
+        return _similar(ref, img)  # header unreadable: same page if it looks the same
+
     def find_button(self, frame: np.ndarray, pattern: re.Pattern) -> tuple[float, float] | None:
         """Centre of a button with matching text in the bottom 40% of the screen."""
         h, w = frame.shape[:2]

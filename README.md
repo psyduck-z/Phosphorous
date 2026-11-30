@@ -72,9 +72,12 @@ After each question's screenshot is saved (always the screenshot first):
    B, C, ...
 2. **Correct:** your answer is the right one, so it's written down as is.
    **Incorrect:** it clicks **Show Answer**, waits for the page to change, and
-   finds the option that turned blue. If the answer list is too long for the
-   screen, it scrolls down to look, then scrolls back up. Then it clicks the
-   same button, now **Hide Answer**, so the page is back the way it was.
+   finds the option that turned blue (or, if it's marked another way, such as
+   green, a tick or a highlighted row, the one whose row changed). If the
+   answer list is too long for the screen, it scrolls down to look, then
+   scrolls back up. Then it clicks the same button, now **Hide Answer**, so
+   the page is back the way it was. If you already opened the answer
+   yourself, it's read as it is and left open.
 3. It writes the row in `Answers.xlsx` in the save folder:
 
    | Question | Result | My answer | Correct answer |
@@ -86,6 +89,12 @@ After each question's screenshot is saved (always the screenshot first):
    notes in other columns, they're kept. If Excel has the file open (Excel
    locks it), the answers wait and are written as soon as you close it. The
    red blip and the Settings banner tell you when that happens.
+
+You're in charge of the page: before each click it checks the same question is
+still on screen, and it doesn't click while you're holding a mouse button or
+moving the pointer. If you move on before it's done, nothing is clicked on the
+next question; the one you left is done when you come back to it.
+
 It only ever clicks the *Show Answer* / *Hide Answer* button, found by reading
 its text on screen, never anything else, and it never moves to another
 question. The mouse pointer is put back where it was. A correct question isn't

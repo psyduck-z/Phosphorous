@@ -2,7 +2,9 @@
 
 The review page draws each option as a light-grey disc with a darker rim. The
 chosen option has a blue dot in it; after "Show Answer" the correct option is
-marked blue too. Everything here works on plain RGB arrays so it can be tested
+marked blue too. If it's marked some other way (green, a tick, a highlighted
+row), the option whose row changed when the answer was shown is used instead.
+Everything here works on plain RGB arrays so it can be tested
 anywhere (see tests/test_autopilot.py).
 """
 
@@ -193,6 +195,56 @@ def pick_correct(after: list[float], mine: int | None,
         return None  # two look marked: don't guess
     if before and gain[cands[0]] < FAINT / 2:
         return None  # nothing new turned blue
+    return cands[0]
+
+
+def split_shown(after: list[float], mine: int | None) -> tuple[int | None, int | None]:
+    """(mine, correct) from a page where the answer is already showing (no "before").
+
+    If the picked one can't be told on its own, two marks where one is clearly
+    stronger are read as: strong = picked, faint = correct.
+    """
+    if mine is not None:
+        return mine, pick_correct(after, mine)
+    marked = sorted((i for i, s in enumerate(after) if s >= FAINT),
+                    key=lambda i: after[i], reverse=True)
+    if len(marked) == 2 and after[marked[0]] > 1.3 * after[marked[1]]:
+        return marked[0], marked[1]
+    return None, None
+
+
+def row_change(before: np.ndarray, after: np.ndarray, opts: list[Option]) -> list[float]:
+    """Share of pixels that changed along each option's row (disc + text), 0..1."""
+    h, w = after.shape[:2]
+    if before.shape != after.shape:
+        return [0.0] * len(opts)
+    ys = [o.y for o in opts]
+    spacing = min(np.diff(ys)) if len(ys) > 1 else 4 * opts[0].r if opts else 0
+    out = []
+    for o in opts:
+        half = min(1.2 * o.r, 0.45 * spacing)
+        x0, x1 = int(max(0, o.x - 1.5 * o.r)), int(min(w, o.x + 30 * o.r))
+        y0, y1 = int(max(0, o.y - half)), int(min(h, o.y + half))
+        if x1 <= x0 or y1 <= y0:
+            out.append(0.0)
+            continue
+        d = np.abs(after[y0:y1, x0:x1].astype(np.int16)
+                   - before[y0:y1, x0:x1].astype(np.int16)).max(axis=2)
+        out.append(float(np.count_nonzero(d > 24)) / d.size)
+    return out
+
+
+ROW_MIN = 0.004  # a faint dot alone changes ~1% of its row
+
+
+def pick_changed(change: list[float], mine: int | None) -> int | None:
+    """The one option (not the picked one) whose row clearly changed the most."""
+    cands = sorted((i for i, c in enumerate(change) if i != mine and c >= ROW_MIN),
+                   key=lambda i: change[i], reverse=True)
+    if not cands:
+        return None
+    if len(cands) > 1 and change[cands[1]] > 0.5 * change[cands[0]]:
+        return None  # several rows changed: don't guess
     return cands[0]
 
 

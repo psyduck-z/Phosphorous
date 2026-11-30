@@ -43,6 +43,7 @@ if ($OldSetup) {
   $p = Start-Process $OldSetup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
   if ($p.ExitCode -ne 0) { throw "old setup failed ($($p.ExitCode))" }
   New-Item -ItemType Directory "$env:RUNNER_TEMP\my-shots" -Force | Out-Null
+  New-Item -ItemType Directory $oldData -Force | Out-Null
   @{ save_folder = "$env:RUNNER_TEMP\my-shots"; hotkey = "alt x2"; version = 6 } | ConvertTo-Json |
     Set-Content "$oldData\config.json"
   $old = Start-Process "$oldDir\Phosphorous.exe" -PassThru

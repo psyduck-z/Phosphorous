@@ -60,6 +60,19 @@ if (-not $app.WaitForExit(5000)) { Fail "installer did not close the running app
 if (-not (Test-Path $exe)) { throw "exe missing after upgrade" }
 Write-Host "Upgrade over running copy OK"
 
+# 4b) what the app's updater does for a Setup.exe update: silent install with
+#     /launch=1 closes the running copy and starts the new one by itself
+$app = Start-App
+$before = Count "ready \(hotkey"
+$p = Start-Process $Setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/launch=1" -Wait -PassThru
+if ($p.ExitCode -ne 0) { throw "silent setup failed ($($p.ExitCode))" }
+if (-not $app.WaitForExit(5000)) { Fail "installer did not close the running app" }
+for ($i = 0; $i -lt 60 -and (Count "ready \(hotkey") -le $before; $i++) { Start-Sleep 1 }
+if ((Count "ready \(hotkey") -le $before) { Fail "app was not started again after /launch=1" }
+Get-Process Phosphorous -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep 2
+Write-Host "Silent install with /launch=1 restarts the app OK"
+
 # 5) Phosphorous.exe --quit closes the running copy cleanly
 $app = Start-App
 $q = Start-Process $exe -ArgumentList "--quit" -Wait -PassThru

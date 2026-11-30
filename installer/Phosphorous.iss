@@ -54,6 +54,8 @@ Name: "{autodesktop}\Phosphorous"; Filename: "{app}\Phosphorous.exe"; Tasks: des
 
 [Run]
 Filename: "{app}\Phosphorous.exe"; Description: "Start Phosphorous now"; Flags: nowait postinstall skipifsilent
+; silent install by the app's own updater (/launch=1): start it again afterwards
+Filename: "{app}\Phosphorous.exe"; Flags: nowait; Check: LaunchAfterSilent
 
 [UninstallDelete]
 ; files the self-updater swapped in aren't in the install log
@@ -76,6 +78,11 @@ begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM Phosphorous.exe', '', SW_HIDE,
        ewWaitUntilTerminated, Code);
   Sleep(700);
+end;
+
+function LaunchAfterSilent(): Boolean;
+begin
+  Result := WizardSilent() and (ExpandConstant('{param:launch|0}') = '1');
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

@@ -135,3 +135,43 @@ def test_certificate_problem_tries_the_next_check(monkeypatch):
     monkeypatch.setattr(updater.urllib.request, "build_opener", lambda *h: Opener(next(names)))
     assert updater._open("https://x", 5).read() == b"ok"
     assert tried == ["windows", "python"]
+
+
+def test_renamed_release_is_installed_with_its_setup():
+    # 0.6.0 is "Phosphorus": no Phosphorous-windows.zip, but a Setup.exe
+    rel = {"tag_name": "v0.6.0", "body": "", "html_url": "https://x", "assets": [
+        {"name": "Phosphorus-windows.zip", "browser_download_url": "https://x/p.zip", "size": 9},
+        {"name": "Phosphorus-Setup.exe", "browser_download_url": "https://x/s.exe", "size": 8,
+         "digest": "sha256:cd"}]}
+    info = updater.pick_update(rel, "0.5.3")
+    assert (info.kind, info.name, info.url, info.sha256) == (
+        "setup", "Phosphorus-Setup.exe", "https://x/s.exe", "cd")
+    # an ordinary release still swaps the zip
+    assert updater.pick_update(release(), "0.2.0").kind == "zip"
+
+
+def test_renamed_release_found_through_the_release_page(monkeypatch):
+    def fake_open(url, timeout, follow=True, accept="*/*"):
+        if "api.github.com" in url:
+            raise urllib.error.HTTPError(url, 403, "rate limit exceeded", {}, None)
+        if url.endswith("/releases/latest"):
+            raise urllib.error.HTTPError(url, 302, "Found", {
+                "Location": "https://github.com/o/r/releases/tag/v0.6.0"}, None)
+        if url.endswith("Phosphorus-Setup.exe.sha256"):
+            return FakeResponse(b"ef34  Phosphorus-Setup.exe\n")
+        if url.endswith(".sha256"):
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        raise AssertionError(url)
+
+    monkeypatch.setattr(updater, "_open", fake_open)
+    info = updater.check("o/r")
+    assert (info.kind, info.sha256) == ("setup", "ef34")
+    assert info.url == "https://github.com/o/r/releases/download/v0.6.0/Phosphorus-Setup.exe"
+
+
+def test_download_uses_the_files_own_name(tmp_path, monkeypatch):
+    data = b"MZ installer"
+    monkeypatch.setattr(updater, "_open", lambda url, timeout, **k: FakeResponse(data))
+    info = updater.UpdateInfo("0.6.0", "https://x/s.exe", len(data),
+                              hashlib.sha256(data).hexdigest(), "", "", "Phosphorus-Setup.exe", "setup")
+    assert updater.download(info, tmp_path).name == "Phosphorus-Setup.exe"

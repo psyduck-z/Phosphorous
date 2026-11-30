@@ -381,8 +381,11 @@ class App:
 
     def _finish_update(self, zip_path: Path) -> None:
         try:
-            updater.apply(zip_path, updater.app_dir(), os.getpid(),
-                          data_dir() / "phosphorous.log")
+            if self.update_info is not None and self.update_info.kind == "setup":
+                updater.run_setup(zip_path)
+            else:
+                updater.apply(zip_path, updater.app_dir(), os.getpid(),
+                              data_dir() / "phosphorous.log")
         except Exception as e:
             log.exception("Update failed")
             self.update_state = "failed"

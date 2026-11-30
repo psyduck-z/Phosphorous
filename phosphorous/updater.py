@@ -14,6 +14,9 @@
 * ``apply()`` unpacks it and hands over to a small PowerShell helper that waits
   for Phosphorous to exit, swaps in the new files (rolling back if anything
   fails), and starts the new version. Only Phosphorous' own files are touched.
+* A release without that zip but with a Setup.exe (the app was renamed to
+  Phosphorus in 0.6.0) is installed by running the installer silently instead:
+  it moves the app to its new folder and name, and starts it again.
 """
 
 from __future__ import annotations
@@ -40,6 +43,7 @@ from . import __version__
 log = logging.getLogger(__name__)
 
 ASSET_NAME = "Phosphorous-windows.zip"
+SETUP_NAMES = ("Phosphorus-Setup.exe", "Phosphorous-Setup.exe")  # newest name first
 API = "https://api.github.com/repos/{repo}/releases/latest"
 LATEST_PAGE = "https://github.com/{repo}/releases/latest"
 DOWNLOAD = "https://github.com/{repo}/releases/download/{tag}/{name}"
@@ -54,6 +58,8 @@ class UpdateInfo:
     sha256: str | None
     notes: str
     page: str
+    name: str = ASSET_NAME
+    kind: str = "zip"  # "zip": swap the files in place; "setup": run the installer
 
 
 def parse_version(v: str) -> tuple[int, ...]:
@@ -72,17 +78,21 @@ def pick_update(release: dict, current: str = __version__) -> UpdateInfo | None:
     tag = release.get("tag_name", "")
     if not is_newer(tag, current):
         return None
-    for a in release.get("assets", []):
-        if a.get("name") == ASSET_NAME:
-            digest = a.get("digest") or ""
-            return UpdateInfo(
-                version=tag.lstrip("v"),
-                url=a["browser_download_url"],
-                size=int(a.get("size", 0)),
-                sha256=digest.split(":", 1)[1] if digest.startswith("sha256:") else None,
-                notes=(release.get("body") or "").strip(),
-                page=release.get("html_url", ""),
-            )
+    assets = {a.get("name"): a for a in release.get("assets", [])}
+    for name, kind in [(ASSET_NAME, "zip"), *[(n, "setup") for n in SETUP_NAMES]]:
+        a = assets.get(name)
+        if a is None:
+            continue
+        digest = a.get("digest") or ""
+        return UpdateInfo(
+            version=tag.lstrip("v"),
+            url=a["browser_download_url"],
+            size=int(a.get("size", 0)),
+            sha256=digest.split(":", 1)[1] if digest.startswith("sha256:") else None,
+            notes=(release.get("body") or "").strip(),
+            page=release.get("html_url", ""),
+            name=name, kind=kind,
+        )
     return None
 
 
@@ -177,15 +187,25 @@ def _check_page(repo: str, timeout: float) -> UpdateInfo | None:
     log.info("Update check (page): latest %s, running %s", tag, __version__)
     if not is_newer(tag):
         return None
-    sha = None
-    try:
-        with _open(DOWNLOAD.format(repo=repo, tag=tag, name=ASSET_NAME + ".sha256"), timeout) as r:
-            sha = r.read(200).decode("ascii", "replace").split()[0]
-    except Exception as e:
-        log.info("No checksum file for %s: %s", tag, e)
+    # which file the release has is told by its checksum file
+    page = f"https://github.com/{repo}/releases/tag/{tag}"
+    for name, kind in [(ASSET_NAME, "zip"), *[(n, "setup") for n in SETUP_NAMES]]:
+        try:
+            with _open(DOWNLOAD.format(repo=repo, tag=tag, name=name + ".sha256"), timeout) as r:
+                sha = r.read(200).decode("ascii", "replace").split()[0]
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                continue
+            log.info("No checksum file for %s: %s", tag, e)
+            sha = None
+        except Exception as e:
+            log.info("No checksum file for %s: %s", tag, e)
+            sha = None
+        return UpdateInfo(version=tag.lstrip("v"), url=DOWNLOAD.format(repo=repo, tag=tag, name=name),
+                          size=0, sha256=sha, notes="", page=page, name=name, kind=kind)
     return UpdateInfo(version=tag.lstrip("v"),
                       url=DOWNLOAD.format(repo=repo, tag=tag, name=ASSET_NAME), size=0,
-                      sha256=sha, notes="", page=f"https://github.com/{repo}/releases/tag/{tag}")
+                      sha256=None, notes="", page=page)
 
 
 def check(repo: str, timeout: float = 15.0, routes: tuple[str, ...] = ("api", "page")
@@ -207,7 +227,7 @@ def check(repo: str, timeout: float = 15.0, routes: tuple[str, ...] = ("api", "p
 def download(info: UpdateInfo, dest_dir: Path,
              progress: Callable[[float], None] = lambda f: None) -> Path:
     dest_dir.mkdir(parents=True, exist_ok=True)
-    path = dest_dir / ASSET_NAME
+    path = dest_dir / info.name
     h = hashlib.sha256()
     with _open(info.url, timeout=60) as r, open(path, "wb") as f:
         total = info.size or int(r.headers.get("Content-Length") or 0)
@@ -299,6 +319,20 @@ def apply(zip_path: Path, app_dir: Path, wait_pid: int, log_path: Path,
         return subprocess.Popen(args, creationflags=NO_WINDOW | NEW_GROUP, close_fds=True,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL)
+
+
+def run_setup(setup: Path) -> subprocess.Popen:
+    """Install a downloaded Setup.exe silently; it closes this app and starts the
+    new one when it's done (``/launch=1``). Caller should exit right after."""
+    if sys.platform != "win32":
+        raise RuntimeError("Installing is only supported on Windows")
+    args = [str(setup), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/launch=1"]
+    log.info("Handing over to the installer: %s", setup)
+    NEW_GROUP, BREAKAWAY = 0x00000200, 0x01000000
+    try:
+        return subprocess.Popen(args, creationflags=NEW_GROUP | BREAKAWAY, close_fds=True)
+    except OSError:
+        return subprocess.Popen(args, creationflags=NEW_GROUP, close_fds=True)
 
 
 def can_self_update() -> bool:

@@ -220,5 +220,44 @@ def main() -> None:
     print(f"wrote {len(review)} review pages to {REVIEW}")
 
 
+LONG = ROOT / "tests" / "fixtures" / "long"
+
+
+def long_question() -> None:
+    """A question taller than the screen, in three parts for tools/ci_e2e.ps1: the
+    fixed top (header + tag), the scrolling question pane, the fixed bottom bar."""
+    LONG.mkdir(parents=True, exist_ok=True)
+    full = page(7, 35, "CORRECT", seed=7, chosen=2)
+    full.crop((0, 0, 980, 88)).save(LONG / "top.png", optimize=True)
+    full.crop((0, 650 - 60, 980, 650)).save(LONG / "bottom.png", optimize=True)
+    rnd = random.Random(7)
+    pane = Image.new("RGB", (900, 1700), (255, 255, 255))
+    d = ImageDraw.Draw(pane)
+    fr, fb = font("reg", 15), font("bold", 15)
+    y, n = 12, 0
+    while y < pane.height - 40:
+        n += 1
+        if n % 6 == 0:  # a figure now and then
+            h = rnd.randrange(60, 130)
+            w = rnd.randrange(160, 420)
+            d.rectangle([60, y, 60 + w, y + h], outline=(40, 40, 40), width=2,
+                        fill=tuple(rnd.randrange(180, 250) for _ in range(3)))
+            d.text((72, y + 10), f"Figure {n // 6}", font=fb, fill=(20, 20, 20))
+            y += h + 16
+            continue
+        words = " ".join(rnd.choice(["the", "tank", "fills", "at", "litres", "per", "minute",
+                                     "while", "a", "pipe", "drains", str(rnd.randrange(2, 99))])
+                         for _ in range(rnd.randrange(5, 14)))
+        d.text((44, y), f"{n}. {words}", font=fr, fill=(20, 20, 20))
+        y += rnd.randrange(22, 34)
+    d.text((44, pane.height - 32), "END OF QUESTION", font=fb, fill=(200, 30, 30))
+    pane.save(LONG / "pane.png", optimize=True)
+    print(f"wrote the long question to {LONG}")
+
+
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["long"]:
+        long_question()
+    else:
+        main()
+        long_question()

@@ -270,7 +270,7 @@ class LabelDetector:
     def __init__(self, grabber, answers):
         self.map = {hash(l) % 255: a for l, a in answers.items()}
 
-    def detect(self, img, regions=None, require_tag=True):
+    def detect(self, img, regions=None, require_tag=True, hint=None):
         a = self.map.get(int(img[0, 0, 0]))
         if a is None:
             return None

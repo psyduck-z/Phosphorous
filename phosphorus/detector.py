@@ -294,8 +294,8 @@ class Detector:
                require_tag: bool = True, hint: list[Box] | None = None) -> Detection | None:
         """Detect on the whole image, or only inside ``regions`` (image coords).
 
-        On the whole image, text found near ``hint`` (where the header and tag
-        were last time) is read first, then the rest from the top down, and it
+        ``hint``: where the header and tag were last time. In ``regions`` only text
+        right there is read; on the whole image, text near them is read first, then the rest from the top down, and it
         stops as soon as the review header is read - most of the page's text is
         never read at all.
         """
@@ -305,6 +305,10 @@ class Detector:
             except Exception:  # OCR engine internals changed: read everything
                 log.exception("Quick full-screen read failed; reading everything")
                 return parse(self.ocr(img), self.statuses, self.min_conf, require_tag)
+        try:
+            return self._detect_regions(img, regions, require_tag, hint)
+        except Exception:
+            log.exception("Quick region read failed; reading the regions whole")
         items: list[OcrItem] = []
         for x0, y0, x1, y1 in regions:
             crop = np.ascontiguousarray(img[y0:y1, x0:x1])
@@ -317,33 +321,33 @@ class Detector:
 
     DET_SIDE = 1280  # where text is looked for in a whole-screen read (then read at full size)
     BATCH = 6  # text boxes read per step (the recogniser's own batch size)
+    REGION_LIMIT = 6  # text boxes read in the small regions before giving up on them (one batch)
 
-    def _detect_progressive(self, img: np.ndarray, require_tag: bool,
-                            hint: list[Box] | None) -> Detection | None:
+    def _boxes(self, img: np.ndarray, side: int | None = None):
+        """Where the text is (no reading yet): crops ready to read, and their boxes.
+        ``side``: look on a copy this big (fast), crops are still taken full size."""
         with self._lock:
             eng = self._get_engine()
             h, w = img.shape[:2]
-            # find the text boxes on a smaller copy (fast), read them at full size (accurate)
-            f = min(1.0, self.DET_SIDE / max(h, w))
+            f = min(1.0, side / max(h, w)) if side else 1.0
             small = img if f >= 1.0 else _resize(img, f)
             pre, rh, rw = eng.preprocess(small)
             record = {"preprocess": {"ratio_h": rh / f, "ratio_w": rw / f}}
             pre, record = eng.maybe_add_letterbox(pre, record)
             boxes, _ = eng.auto_text_det(pre)
             if boxes is None:
-                return None
+                return [], []
             pts = eng._get_origin_points(boxes, record, h, w)
             crops = eng.get_crop_img_list(img, [p.astype(np.float32) for p in pts])
         rects = [(int(p[:, 0].min()), int(p[:, 1].min()), int(p[:, 0].max()), int(p[:, 1].max()))
                  for p in pts]
-        near = _grow(hint, w, h) if hint else []
+        return crops, rects
 
-        def first(i: int):
-            x0, y0, x1, y1 = rects[i]
-            inside = any(x0 < b[2] and x1 > b[0] and y0 < b[3] and y1 > b[1] for b in near)
-            return (0 if inside else 1, y0, x0)
-
-        order = sorted(range(len(rects)), key=first)
+    def _read_until(self, crops, rects, order, require_tag: bool,
+                    limit: int | None = None) -> Detection | None:
+        """Read the boxes in this order, a few at a time, until the page is recognised."""
+        eng = self._get_engine()
+        order = order[:limit] if limit else order
         items: list[OcrItem] = []
         for k in range(0, len(order), self.BATCH):
             idx = order[k:k + self.BATCH]
@@ -355,6 +359,49 @@ class Detector:
             if det is not None:
                 return det
         return None
+
+    def _detect_regions(self, img: np.ndarray, regions: list[Box], require_tag: bool,
+                        anchors: list[Box] | None) -> Detection | None:
+        """The small regions around where the header and tag were (``anchors``).
+
+        Only text right where they were is read (body lines are slow to read): if
+        they're not there, they moved, and that's known in a fraction of a second.
+        """
+        anchors = [a for a in (anchors or []) if a is not None]
+        near = [(a[0] - (a[2] - a[0]) * 0.5, a[1] - (a[3] - a[1]), a[2] + (a[2] - a[0]) * 0.5,
+                 a[3] + (a[3] - a[1])) for a in anchors]
+        crops, rects, dist = [], [], []
+        for x0, y0, x1, y1 in regions:
+            crop = np.ascontiguousarray(img[y0:y1, x0:x1])
+            if crop.size == 0:
+                continue
+            centres = [((a[0] + a[2]) / 2, (a[1] + a[3]) / 2) for a in anchors] or \
+                [((x0 + x1) / 2, (y0 + y1) / 2)]
+            c, r = self._boxes(crop)
+            for cc, (a, b, c2, d) in zip(c, r):
+                rect = (a + x0, b + y0, c2 + x0, d + y0)
+                if near and not any(rect[0] < n[2] and rect[2] > n[0] and rect[1] < n[3]
+                                    and rect[3] > n[1] for n in near):
+                    continue  # not where the header or the tag was
+                mx, my = (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2
+                crops.append(cc)
+                rects.append(rect)
+                dist.append(min(abs(mx - cx) + abs(my - cy) for cx, cy in centres))
+        order = sorted(range(len(rects)), key=lambda i: dist[i])
+        return self._read_until(crops, rects, order, require_tag, self.REGION_LIMIT)
+
+    def _detect_progressive(self, img: np.ndarray, require_tag: bool,
+                            hint: list[Box] | None) -> Detection | None:
+        h, w = img.shape[:2]
+        crops, rects = self._boxes(img, self.DET_SIDE)
+        near = _grow(hint, w, h) if hint else []
+
+        def first(i: int):
+            x0, y0, x1, y1 = rects[i]
+            inside = any(x0 < b[2] and x1 > b[0] and y0 < b[3] and y1 > b[1] for b in near)
+            return (0 if inside else 1, y0, x0)
+
+        return self._read_until(crops, rects, sorted(range(len(rects)), key=first), require_tag)
 
 
 def _resize(img: np.ndarray, f: float) -> np.ndarray:

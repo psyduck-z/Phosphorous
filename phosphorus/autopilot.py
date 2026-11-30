@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +32,7 @@ from typing import Callable
 import numpy as np
 
 from . import options as op
+from . import stitch
 from .detector import Box, Detection, OcrItem, group_lines
 from .sheet import AnswerSheet
 
@@ -43,6 +45,9 @@ HIDE_RE = re.compile(r"^(hide|close)(the)?answ?[e3]?rs?$")
 LABEL_RE = re.compile(r"correctansw?[e3]?r?[:;.|]*\(?([a-h])\)?(?![a-z0-9])")
 
 MAX_SCROLLS = 6
+PAGE_STEP = 3        # wheel notches per step when capturing a long question
+MAX_PAGE_STEPS = 25  # ~ a dozen screens: enough for any question
+PAGE_MEMORY = 300_000_000  # bytes of screenshots kept while scrolling one pane
 IDLE_WAIT = 3.0  # how long to wait for you to let go of the mouse before a click
 
 
@@ -67,6 +72,16 @@ def frame_changed(a: np.ndarray, b: np.ndarray, min_pixels: int = 40) -> bool:
     d = cv2.absdiff(np.ascontiguousarray(a[::2, ::2]), np.ascontiguousarray(b[::2, ::2]))
     d = cv2.threshold(d, 24, 255, cv2.THRESH_BINARY)[1]
     return int(np.count_nonzero(d.reshape(-1, 3).max(axis=1))) >= min_pixels
+
+
+def _overlap(a, b) -> float:
+    """Share of the smaller box covered by the other."""
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    if w <= 0 or h <= 0:
+        return 0.0
+    small = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+    return w * h / max(1, small)
 
 
 def _similar(a: np.ndarray, b: np.ndarray, limit: float = 3.0) -> bool:
@@ -94,6 +109,8 @@ class Autopilot:
         self._button: dict[tuple[int, int], Box] = {}  # screen size -> where the button was
         self._read: dict = {}  # area -> OCR items, for the frame being looked at
         self._read_frame = None
+        self._opts: tuple[np.ndarray | None, list] = (None, [])
+        self._mouse_lock = threading.RLock()  # watcher and capture-now never scroll at once
 
     @property
     def enabled(self) -> bool:
@@ -118,8 +135,12 @@ class Autopilot:
     # ---- one question --------------------------------------------------------------
     def handle(self, grabber, mon: dict, frame: np.ndarray, det: Detection,
                folder: Path) -> Outcome:
+        with self._mouse_lock:
+            return self._handle(grabber, mon, frame, det, folder)
+
+    def _handle(self, grabber, mon, frame, det: Detection, folder: Path) -> Outcome:
         out = Outcome(det.question, det.status)
-        opts = op.find_options(frame)
+        opts = self._options(frame)
         mine = op.selected(frame, opts)
         out.mine = op.letter(mine)
         sheet = self.sheet(folder)
@@ -139,6 +160,96 @@ class Autopilot:
         log.info("Q%s %s: mine=%s correct=%s%s", det.question, det.status, out.mine or "-",
                  out.correct or "-", f" [{out.note}]" if out.note else "")
         return out
+
+    # ---- long questions: one tall screenshot ---------------------------------------------
+    def full_page(self, grabber, mon: dict, frame: np.ndarray, det: Detection,
+                  alive: Callable[[], bool] | None = None) -> np.ndarray:
+        """The screenshot with every scrolling pane at full length.
+
+        One quick try first: each pane is turned down a little. If nothing moves,
+        the question fits on the screen and ``frame`` is returned as it is. If a
+        pane moves, it's scrolled to the end, picture by picture, stitched, and
+        scrolled back to where it was. ``alive``: keep going while this is true
+        (default: while watching is on).
+        """
+        with self._mouse_lock:
+            saved_alive = self.alive
+            if alive is not None:
+                self.alive = alive
+            try:
+                return self._full_page(grabber, mon, frame, det)
+            finally:
+                self.alive = saved_alive
+
+    def _full_page(self, grabber, mon, frame, det) -> np.ndarray:
+        points = self._pane_points(frame, det)
+        if not points or not self.alive() or not self._wait_idle():
+            return frame
+        now = grabber.grab(mon)
+        if frame_changed(frame, now):
+            return frame  # the page is already moving on: keep the screenshot as it is
+        for p in points:
+            self.mouse.scroll(*self._screen(mon, p), -PAGE_STEP)
+        moved = self._wait_change(grabber, mon, now, timeout=0.4)
+        if moved is None:
+            return frame  # fits on the screen
+        for p in points:  # back up; now one pane at a time
+            self.mouse.scroll(*self._screen(mon, p), PAGE_STEP)
+        top = self._wait_change(grabber, mon, moved, timeout=1.0)
+        if top is None or frame_changed(frame, top, min_pixels=200):
+            log.info("Long question: page didn't come back as it was; keeping the plain screenshot")
+            return frame
+        strips: list[stitch.Strip] = []
+        for p in points:
+            s = self._scroll_pane(grabber, mon, frame, p, [x.region for x in strips])
+            if s is not None:
+                strips.append(s)
+        tall = stitch.compose(frame, strips)
+        if tall is not frame:
+            log.info("Long question: stitched %d pane(s), %d -> %d px tall", len(strips),
+                     frame.shape[0], tall.shape[0])
+        return tall
+
+    def _pane_points(self, frame: np.ndarray, det: Detection) -> list[tuple[float, float]]:
+        """Where to turn the wheel: the question pane, and the answers pane."""
+        h, w = frame.shape[:2]
+        pts = []
+        if det.tag_box is not None:  # the question text starts under the result tag
+            x0, _, x1, y1 = det.tag_box
+            pts.append(((x0 + x1) / 2, y1 + 0.25 * (h - y1)))
+        opts = self._options(frame)
+        if opts:
+            r = opts[0].r
+            pts.append((opts[0].x + 4 * r, (opts[0].y + opts[-1].y) / 2))
+        return pts
+
+    def _scroll_pane(self, grabber, mon, frame, point, done: list) -> stitch.Strip | None:
+        cur = grabber.grab(mon)
+        frames = [cur]
+        # pictures are kept until the end (the pane's edges are only known then)
+        limit = max(4, min(MAX_PAGE_STEPS, int(PAGE_MEMORY / max(1, cur.nbytes))))
+        notches = 0
+        try:
+            for _ in range(limit):
+                if not self.alive():
+                    break
+                self.mouse.scroll(*self._screen(mon, point), -PAGE_STEP)
+                notches += PAGE_STEP
+                nxt = self._wait_change(grabber, mon, frames[-1], timeout=0.6)
+                if nxt is None:
+                    notches -= PAGE_STEP  # didn't move: nothing to undo
+                    break  # the end of the pane
+                if len(frames) == 1:
+                    first = stitch.moved_region(cur, nxt)
+                    if first is None or any(_overlap(first, d) > 0.5 for d in done):
+                        frames.append(nxt)
+                        return None  # nothing of its own (or the same pane again)
+                frames.append(nxt)
+        finally:
+            if notches:
+                self.mouse.scroll(*self._screen(mon, point), notches)  # back to where it was
+                self._wait_change(grabber, mon, frames[-1], timeout=1.0)
+        return stitch.build(frames)
 
     # ---- steps --------------------------------------------------------------------------
     def _wrong(self, grabber, mon, frame, det: Detection, opts, mine, out: Outcome) -> None:
@@ -280,6 +391,12 @@ class Autopilot:
         return ""
 
     # ---- helpers ------------------------------------------------------------------------
+    def _options(self, frame: np.ndarray) -> list[op.Option]:
+        """The answer buttons on this frame (looked up once per frame)."""
+        if self._opts[0] is not frame:
+            self._opts = (frame, op.find_options(frame))
+        return self._opts[1]
+
     def _wait_idle(self) -> bool:
         """Don't click while you're holding a mouse button or moving the pointer."""
         busy = getattr(self.mouse, "busy", None)
@@ -307,7 +424,7 @@ class Autopilot:
             rois = rois[-1:]  # just the header: the tag itself changes when the answer shows
         d = None
         try:
-            d = self.detector.detect(img, rois, require_tag=False)
+            d = self.detector.detect(img, rois, require_tag=False, hint=[det.question_box])
         except Exception:
             log.exception("Could not re-read the question number")
         if d is not None:

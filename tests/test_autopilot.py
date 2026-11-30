@@ -341,8 +341,29 @@ def test_sheet_is_plain_and_tidies_older_sheets(tmp_path):
     for r in (1, 4, 17):
         for c in range(1, 5):
             cell = ws.cell(r, c)
-            assert not cell.font.b and cell.fill.fill_type is None, (r, c)
+            assert not cell.font.b, (r, c)
             assert cell.font.color is None or cell.font.color.rgb in (None, "FF000000")
+            if r == 17:  # the wrong one: bright red row
+                assert cell.fill.fill_type == "solid" and cell.fill.fgColor.rgb.endswith("FF0000")
+            else:
+                assert cell.fill.fill_type is None, (r, c)
+
+
+def test_wrong_rows_are_red_and_turn_back_when_fixed(tmp_path):
+    import openpyxl
+
+    s = AnswerSheet(tmp_path)
+    s.record(5, result="Incorrect", mine="A", correct="C")
+    s.record(6, result="Correct", mine="B", correct="B")
+    ws = openpyxl.load_workbook(tmp_path / "Answers.xlsx").active
+    assert all(ws.cell(6, c).fill.fgColor.rgb.endswith("FF0000") for c in range(1, 5))
+    assert all(ws.cell(7, c).fill.fill_type is None for c in range(1, 5))
+    ws.cell(6, 6, "my note")  # your own column next to it isn't coloured
+    ws.parent.save(tmp_path / "Answers.xlsx")
+    AnswerSheet(tmp_path).record(5, result="Correct", mine="C", correct="C")  # redone, right now
+    ws = openpyxl.load_workbook(tmp_path / "Answers.xlsx").active
+    assert all(ws.cell(6, c).fill.fill_type is None for c in range(1, 5))
+    assert ws.cell(6, 6).value == "my note"
 
 
 def test_sheet_has_question_numbers_and_keeps_your_notes(tmp_path):

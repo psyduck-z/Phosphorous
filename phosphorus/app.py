@@ -92,7 +92,9 @@ class App:
         self.manual = ManualCapturer(self.cfg, self.detector, ScreenGrabber,
                                      on_done=lambda r: self.q.put(("saved", r)),
                                      on_question_saved=self.watcher.mark_saved,
-                                     on_error=save_error)
+                                     on_error=save_error,
+                                     pager=lambda g, m, f, d: self.autopilot.full_page(
+                                         g, m, f, d, alive=lambda: True))
         self.hotkey = self._make_hotkeys()
         self.settings_win = None
         self.update_info: updater.UpdateInfo | None = None

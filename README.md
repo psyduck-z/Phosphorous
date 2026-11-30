@@ -92,9 +92,9 @@ After each question's screenshot is saved (always the screenshot first):
    | 15 | Correct | A | A |
    | 16 | Incorrect | C | B |
 
-   Plain cells, no colours or symbols. Question numbers 1-40 are written in
-   from the start. If you add your own
-   notes in other columns, they're kept. If Excel has the file open (Excel
+   Plain text; the rows of wrong answers are filled **bright red**, so they
+   stand out when you revise. Question numbers 1-40 are written in from the
+   start. If you add your own notes in other columns, they're kept. If Excel has the file open (Excel
    locks it), the answers wait and are written as soon as you close it. The
    red blip and the Settings banner tell you when that happens.
 
@@ -109,7 +109,19 @@ question. The mouse pointer is put back where it was. A correct question isn't
 clicked at all, and a question whose answer is already in the sheet isn't
 clicked again. If it can't tell which option was marked, it writes **`?`**
 instead of guessing, and keeps that screen in `%APPDATA%\Phosphorus\unread\`
-so it can be improved. Turn it off in Settings → *Answers*.
+so it can be improved. Turn it off in Settings → *On the review page*.
+
+### Long questions
+
+If a question doesn't fit on the screen, the saved picture still has all of
+it. Right after saving, Phosphorus turns the mouse wheel once over the question
+and the answers. If nothing moves, that's it (a fraction of a second). If a pane
+scrolls, it goes down it a step at a time, works out exactly how far the text
+moved each time, and stitches the steps into **one tall picture**: the header
+on top, the whole question and answer list, the bottom bar under them. Then it
+scrolls the page back to where it was. The screenshot is saved first, so the
+blip comes straight away; the tall version replaces it a moment later. Turn it
+off in Settings → *Capture long questions whole*.
 
 **Tray:** left-click opens Settings. Right-click for watching, capture now,
 open save folder, Settings, *Update to …* (when an update is available) and
@@ -164,6 +176,7 @@ are only there:
 | `hotkey` | `ctrl x3` | start/stop watching: taps (`ctrl x3`, `shift x2`) or a combination (`ctrl+f2`, `alt+q`) |
 | `capture_hotkey` | `ctrl+shift x3` | screenshot now |
 | `record_answers` | `true` | fill in Answers.xlsx (also in Settings) |
+| `scroll_capture` | `true` | stitch questions taller than the screen into one picture (also in Settings) |
 | `sheet_rows` | `40` | question numbers written into Answers.xlsx up front |
 | `manual_filename_template` | `Q{question}` | name for capture-now shots, e.g. `Q{question} {status}` |
 | `filename_template` | `Q{question}` | fields: `{question}` `{total}` `{status}` |

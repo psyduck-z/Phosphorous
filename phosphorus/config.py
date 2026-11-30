@@ -78,6 +78,9 @@ class Config:
     # After each saved question: write it in Answers.xlsx; for wrong ones click
     # "Show Answer", read the right option, then "Hide Answer".
     record_answers: bool = True
+    # A question that doesn't fit on the screen: scroll through it and save one
+    # tall picture (the page is scrolled back afterwards).
+    scroll_capture: bool = True
     sheet_rows: int = 40               # question numbers written up front
     start_with_windows: bool = True
     check_for_updates: bool = True

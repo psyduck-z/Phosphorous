@@ -63,6 +63,7 @@ def same_pixels(a: np.ndarray | None, b: np.ndarray | None, regions: list[Box]) 
     return True
 
 
+BUSY_INTERVAL = 0.1  # s between looks while a question is being confirmed
 BLANK_WAIT = 2.0  # s to wait for a page that's still blank where its header goes
 
 
@@ -75,7 +76,8 @@ def empty(frame: np.ndarray, regions: list[Box]) -> bool:
 @dataclass
 class MonitorState:
     sig: np.ndarray | None = None       # last frame that was read
-    rois: list[Box] | None = None       # where the header and tag were last found
+    rois: list[Box] | None = None       # regions around where the header and tag were found
+    anchors: list[Box] | None = None    # ... and exactly where they were
     last_full: float = -1e9
     blank_since: float | None = None    # header region empty (page loading) since
     need_full: bool = False             # the quick read missed: read the whole screen once it's still
@@ -181,7 +183,10 @@ class Watcher(threading.Thread):
                 self.grabber = None
                 self._stop.wait(1.0)
             spent = self.clock() - t0
-            self._stop.wait(max(0.05, self.cfg.scan_interval_s - spent))
+            # something half-seen (a question to confirm, a page still loading): look again soon
+            busy = any(st.pending is not None or st.need_full for st in self._states.values())
+            interval = min(BUSY_INTERVAL, self.cfg.scan_interval_s) if busy else self.cfg.scan_interval_s
+            self._stop.wait(max(0.05, interval - spent))
         if self.grabber is not None and hasattr(self.grabber, "close"):
             self.grabber.close()
 
@@ -220,7 +225,7 @@ class Watcher(threading.Thread):
 
         det: Detection | None = None
         if st.rois and (is_new or st.pending is not None):
-            det = self.detector.detect(frame, st.rois)
+            det = self.detector.detect(frame, st.rois, hint=st.anchors)
         st.sig = sig
         if det is None:
             now = self.clock()
@@ -236,8 +241,8 @@ class Watcher(threading.Thread):
                 return None
             st.last_full, st.need_full = now, False
             det = self.detector.detect(frame, hint=st.rois)
-        if det is not None:
-            st.rois = det.rois(w, h)  # kept after a miss: a blank loading frame doesn't lose it
+        if det is not None:  # kept after a miss: a blank loading frame doesn't lose them
+            st.rois, st.anchors = det.rois(w, h), [det.tag_box, det.question_box]
 
         pilot = self.autopilot is not None and self.autopilot.enabled
         if det is None or (det.question in session.saved
@@ -259,13 +264,25 @@ class Watcher(threading.Thread):
             return None
         st.pending, st.pending_frame, st.pending_count = None, None, 0
         pilot = self.autopilot is not None and self.autopilot.enabled
-        ev = self._save(frame, det, session) if det.question not in session.saved else None
+        ev = None
+        if det.question not in session.saved:
+            ev = self._save(frame, det, session, mon)
         if pilot and det.question in session.saved and det.question not in session.handled:
             session.handled.add(det.question)  # screenshot first, then the answer
             self._pilot(mon, frame, det, session)
             st.sig, st.last_full = None, -1e9  # the page may have moved on: look again now
             st.prev = st.prev_sig = None
         return ev
+
+    def _whole_question(self, mon, frame: np.ndarray, det: Detection) -> np.ndarray:
+        """A question taller than the screen: one stitched picture of all of it."""
+        if self.autopilot is None or not self.cfg.scroll_capture or self.cfg.capture == "all":
+            return frame
+        try:
+            return self.autopilot.full_page(self.grabber, mon, frame, det)
+        except Exception:
+            log.exception("Long-question capture failed; saving the screen as it is")
+            return frame
 
     def _pilot(self, mon, frame: np.ndarray, det: Detection, session: Session) -> None:
         try:
@@ -291,7 +308,8 @@ class Watcher(threading.Thread):
         if err is not None:
             self.on_sheet(err)
 
-    def _save(self, frame: np.ndarray, det: Detection, session: Session) -> SavedEvent | None:
+    def _save(self, frame: np.ndarray, det: Detection, session: Session,
+              mon=None) -> SavedEvent | None:
         if self.cfg.capture == "all" and hasattr(self.grabber, "all_monitors"):
             frame = self.grabber.grab(self.grabber.all_monitors())
         path = build_path(session.folder, self.cfg.filename_template, self.cfg.if_exists,
@@ -314,4 +332,11 @@ class Watcher(threading.Thread):
             self.on_saved(ev)
         except Exception:
             log.exception("on_saved callback failed")
+        if mon is not None:  # saved (and shown) first; a long question then becomes one tall picture
+            tall = self._whole_question(mon, frame, det)
+            if tall is not frame:
+                try:
+                    save_png(tall, path)
+                except OSError as e:
+                    log.error("Could not save the full-length %s: %s", path, e)
         return ev

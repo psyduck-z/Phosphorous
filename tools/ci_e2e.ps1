@@ -15,6 +15,7 @@ New-Item -ItemType Directory $out | Out-Null
 # point the app at our folder (other settings keep their defaults)
 @{ save_folder = $out; version = 2 } | ConvertTo-Json | Set-Content "$env:APPDATA\Phosphorus\config.json"
 
+Add-Type -AssemblyName System.Windows.Forms
 Add-Type @"
 using System; using System.Runtime.InteropServices;
 public class Keys { [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra); }
@@ -64,6 +65,36 @@ $t.Start()
 Show-Current
 [Windows.Forms.Application]::Run($f)
 '@ | Set-Content $reviewScript
+
+# A question taller than the window: fixed header + tag, a scrolling question pane,
+# fixed bottom bar. Reports its scroll position so the test can check it's put back.
+$longScript = Join-Path $env:RUNNER_TEMP "long.ps1"
+@'
+param($dir, $state)
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$f = New-Object Windows.Forms.Form
+$f.FormBorderStyle = 'None'; $f.StartPosition = 'Manual'; $f.TopMost = $true
+$f.Location = New-Object Drawing.Point(0, 0); $f.ClientSize = New-Object Drawing.Size(980, 650)
+$f.BackColor = [Drawing.Color]::White
+$top = New-Object Windows.Forms.PictureBox; $top.Image = [Drawing.Image]::FromFile("$dir\top.png")
+$top.Dock = 'Top'; $top.Height = 88
+$bot = New-Object Windows.Forms.PictureBox; $bot.Image = [Drawing.Image]::FromFile("$dir\bottom.png")
+$bot.Dock = 'Bottom'; $bot.Height = 60
+$script:panel = New-Object Windows.Forms.Panel; $script:panel.Dock = 'Fill'; $script:panel.AutoScroll = $true
+$script:panel.BackColor = [Drawing.Color]::White
+$pic = New-Object Windows.Forms.PictureBox; $pic.Image = [Drawing.Image]::FromFile("$dir\pane.png")
+$pic.SizeMode = 'AutoSize'; $pic.Location = New-Object Drawing.Point(40, 0)
+$script:panel.Controls.Add($pic)
+$f.Controls.Add($top); $f.Controls.Add($bot); $f.Controls.Add($script:panel); $script:panel.BringToFront()
+# wheel turned while the form has the focus: scroll the pane (under the pointer it scrolls by itself)
+$f.Add_MouseWheel({ param($s, $e)
+  $y = -$script:panel.AutoScrollPosition.Y - $e.Delta
+  $script:panel.AutoScrollPosition = New-Object Drawing.Point(0, [Math]::Max(0, $y)) })
+$t = New-Object Windows.Forms.Timer; $t.Interval = 200
+$t.Add_Tick({ Set-Content $state "$(-$script:panel.AutoScrollPosition.Y) $($script:panel.ClientSize.Height)" })
+$t.Start()
+[Windows.Forms.Application]::Run($f)
+'@ | Set-Content $longScript
 
 $viewerScript = Join-Path $env:RUNNER_TEMP "viewer.ps1"
 @'
@@ -141,6 +172,40 @@ try {
   $dups = $files | Where-Object { $_ -like "* (*).png" }
   if ($dups) { throw "duplicates made: $($dups -join ', ')" }
   Write-Host "No duplicates (restart watching + capture now on a saved question) OK"
+
+  # --- a question taller than the window: one stitched picture, page scrolled back ---
+  Stop-Process -Id $viewer.Id -Force; $viewer = $null
+  $longState = Join-Path $env:RUNNER_TEMP "long-state.txt"
+  $viewer = Start-Process pwsh -ArgumentList @("-NoProfile", "-File", $longScript,
+    (Join-Path $root "tests\fixtures\long"), $longState) -PassThru
+  $viewer = Wait-Window $viewer
+  if (-not (Wait-File "Q7.png" 60)) { throw "watching mode did not save the long question Q7.png" }
+  $done = $false
+  for ($t = 0; $t -lt 40 -and -not $done; $t++) {
+    Start-Sleep 1
+    $done = (Select-String -Path $log -Pattern "Long question: stitched|plain screenshot" -Quiet)
+  }
+  Start-Sleep 2
+  Select-String -Path $log -Pattern "Long question" | ForEach-Object { $_.Line }
+  $pos, $paneH = (Get-Content $longState).Split(" ")
+  if ([int]$pos -ne 0) { throw "the long question was left scrolled ($pos px)" }
+  $screenH = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Height
+  python -c @"
+import sys
+import numpy as np
+from PIL import Image
+shot = np.asarray(Image.open(sys.argv[1]).convert('RGB')).astype(int)
+pane = np.asarray(Image.open(sys.argv[2]).convert('RGB')).astype(int)
+screen_h, visible = int(sys.argv[3]), int(sys.argv[4])
+want = screen_h + pane.shape[0] - visible
+print('saved', shot.shape[1], 'x', shot.shape[0], '- want height', want)
+assert abs(shot.shape[0] - want) <= 4, 'not stitched to full length'
+diff = np.abs(shot[88:88 + pane.shape[0], 40:40 + pane.shape[1]] - pane).mean()
+print('pane difference', round(float(diff), 2))
+assert diff < 2.0, 'stitched pane does not match the question'
+"@ (Join-Path $out "Q7.png") (Join-Path $root "tests\fixtures\long\pane.png") $screenH $paneH
+  if ($LASTEXITCODE -ne 0) { throw "long question picture is wrong" }
+  Write-Host "Long question -> one tall Q7.png, scrolled back OK"
 
   # --- answers: screenshot, Show Answer, read the right option, Hide Answer ------
   Toggle-Watching; Start-Sleep 3                        # stop

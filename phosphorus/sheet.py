@@ -5,8 +5,9 @@
     ...
     16       | Incorrect |     C     |       B
 
-Plain cells: no colours, bold or symbols. Rows 1-40 are written up front. Only these four columns are touched; anything
-else you type in the workbook is kept. If Excel has the file open (it locks
+Plain text; the rows of wrong answers are bright red. Rows 1-40 are written
+up front. Only these four columns are touched; anything else you type in the
+workbook is kept. If Excel has the file open (it locks
 it), the answers wait in memory and are written as soon as it's closed.
 """
 
@@ -23,6 +24,7 @@ NAME = "Answers.xlsx"
 ROWS = 40
 HEAD = ("Question", "Result", "My answer", "Correct answer")
 COLS = {"result": 2, "mine": 3, "correct": 4}
+RED = "FF0000"  # wrong answers' rows
 OLD_RESULT = {"✓": "Correct", "✗": "Incorrect"}  # what 0.5.0-0.5.2 wrote
 
 
@@ -159,6 +161,16 @@ class AnswerSheet:
         for q, vals in self._pending.items():
             for k, v in vals.items():
                 ws.cell(rows[q], COLS[k], v)
+        red = PatternFill("solid", fgColor=RED)
+        for r in rows.values():  # wrong answers: the row in bright red
+            wrong = ws.cell(r, COLS["result"]).value == "Incorrect"
+            for c in range(1, len(HEAD) + 1):
+                cell = ws.cell(r, c)
+                ours = cell.fill.fill_type == "solid" and str(cell.fill.fgColor.rgb)[-6:] == RED
+                if wrong and not ours:
+                    cell.fill = red
+                elif not wrong and ours:  # fixed since (or re-recorded): not red any more
+                    cell.fill = PatternFill()
 
         tmp = self.path.with_name(f"~{self.path.stem}.tmp.xlsx")
         self.path.parent.mkdir(parents=True, exist_ok=True)

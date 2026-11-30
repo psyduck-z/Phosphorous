@@ -54,7 +54,8 @@ def monitor_at(monitors: list[dict], point: tuple[int, int] | None) -> int | Non
 
 
 def capture_now(cfg, detector, grabber, folder: Path, cursor: tuple[int, int] | None = None,
-                now: Callable[[], float] = time.time) -> ManualResult:
+                now: Callable[[], float] = time.time, pager: Callable | None = None
+                ) -> ManualResult:
     monitors = grabber.monitors()
     frames = [grabber.grab(m) for m in monitors]  # grab first, think later
     whole = grabber.grab(grabber.all_monitors()) if cfg.capture == "all" else None
@@ -63,6 +64,11 @@ def capture_now(cfg, detector, grabber, folder: Path, cursor: tuple[int, int] | 
     if det is None:  # nothing recognised: keep the screen the mouse is on
         idx = monitor_at(monitors, cursor) or 0
     image = whole if whole is not None else frames[idx]
+    if whole is None and det is not None and pager is not None and cfg.scroll_capture:
+        try:  # a question taller than the screen: one stitched picture of all of it
+            image = pager(grabber, monitors[idx], image, det)
+        except Exception:
+            log.exception("Long-question capture failed; saving the screen as it is")
 
     if det is not None:
         # One file per question: a key press is never dropped, it replaces the
@@ -86,8 +92,10 @@ class ManualCapturer(threading.Thread):
     def __init__(self, cfg, detector, grabber_factory: Callable,
                  on_done: Callable[[ManualResult], None],
                  on_question_saved: Callable[[int], None] = lambda q: None,
-                 on_error: Callable[[str], None] = lambda m: None):
+                 on_error: Callable[[str], None] = lambda m: None,
+                 pager: Callable | None = None):
         super().__init__(name="phosphorus-manual", daemon=True)
+        self.pager = pager
         self.cfg = cfg
         self.detector = detector
         self.grabber_factory = grabber_factory
@@ -111,7 +119,7 @@ class ManualCapturer(threading.Thread):
             try:
                 if grabber is None:
                     grabber = self.grabber_factory()
-                res = capture_now(self.cfg, self.detector, grabber, *job)
+                res = capture_now(self.cfg, self.detector, grabber, *job, pager=self.pager)
                 if res.detection is not None:
                     self.on_question_saved(res.detection.question)
                 self.on_done(res)

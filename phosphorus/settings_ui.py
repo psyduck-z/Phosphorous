@@ -599,12 +599,17 @@ class SettingsWindow:
         _Tip(self.hk_cap, "Click, then press keys (Ctrl+F3) or tap one a few times (Ctrl+Shift ×3)")
 
     def _build_answers(self, parent) -> None:
-        card = self._card(parent, "Answers")
+        card = self._card(parent, "On the review page")
         r = self._row(card, "Fill in Answers.xlsx",
                       "On wrong ones it clicks Show Answer, notes the right option, "
                       "then Hide Answer")
         self.record_answers = Switch(r, self.cfg.record_answers)
         self.record_answers.pack()
+        r = self._row(card, "Capture long questions whole",
+                      "If a question doesn't fit, it scrolls through it and saves one tall "
+                      "picture")
+        self.scroll_capture = Switch(r, self.cfg.scroll_capture)
+        self.scroll_capture.pack()
 
     def _build_indicator(self, parent) -> None:
         card = self._card(parent, "Saved indicator")
@@ -684,7 +689,8 @@ class SettingsWindow:
         self.install_btn = FlatButton(links, "Install", self.app.install_update, kind="primary",
                                       font=(FAMILY, 9, "bold"), padx=10, pady=1)
         for var in (self.autostart.var, self.autoupdate.var, self.folder, self.template,
-                    self.hk_watch.var, self.hk_cap.var, self.record_answers.var):
+                    self.hk_watch.var, self.hk_cap.var, self.record_answers.var,
+                    self.scroll_capture.var):
             var.trace_add("write", lambda *_: self._sync_dirty())
 
     # ---- popup preview: a screen corner with the blip where it will appear ----------
@@ -739,6 +745,7 @@ class SettingsWindow:
             "toast_opacity": round(float(self.opacity_s.var.get()), 2),
             "toast_corner": self.corner.get(),
             "record_answers": bool(self.record_answers.var.get()),
+            "scroll_capture": bool(self.scroll_capture.var.get()),
             "start_with_windows": bool(self.autostart.var.get()),
             "check_for_updates": bool(self.autoupdate.var.get()),
         }

@@ -156,7 +156,7 @@ class Review:
                                                        BUTTON[0] + 90, BUTTON[1] + 30)))
         return items
 
-    def detect(self, img, regions=None, require_tag=True):
+    def detect(self, img, regions=None, require_tag=True, hint=None):
         p = self.page
         if p.revealed and require_tag:
             return None  # the tag became "Correct Answer"
@@ -218,7 +218,7 @@ def test_wrong_answer_is_revealed_and_written(tmp_path, keep_mine, mark):
     out = handle(pilot(review, tmp_path), review, tmp_path)
     assert (out.mine, out.correct, out.revealed, out.hidden) == ("C", "E", True, True)
     row = AnswerSheet(tmp_path).get(16)
-    assert (row.result, row.mine, row.correct) == ("✗", "C", "E")
+    assert (row.result, row.mine, row.correct) == ("Incorrect", "C", "E")
     assert len(review.clicks) == 2  # "Show Answer", then the same button: "Hide Answer"
     assert not review.page.revealed  # page is back the way it was
 
@@ -228,7 +228,7 @@ def test_correct_answer_needs_no_click(tmp_path):
     out = handle(pilot(review, tmp_path), review, tmp_path)
     assert (out.mine, out.correct, out.revealed) == ("A", "A", False)
     assert review.clicks == []
-    assert AnswerSheet(tmp_path).get(16).result == "✓"
+    assert AnswerSheet(tmp_path).get(16).result == "Correct"
 
 
 def test_long_answer_list_is_scrolled(tmp_path):
@@ -260,7 +260,7 @@ def test_no_show_answer_button(tmp_path):
 
 
 def test_already_answered_is_not_clicked_again(tmp_path):
-    AnswerSheet(tmp_path).record(16, result="✗", mine="C", correct="B")
+    AnswerSheet(tmp_path).record(16, result="Incorrect", mine="C", correct="B")
     review = Review([Page()])
     out = handle(pilot(review, tmp_path), review, tmp_path)
     assert out.correct == "B" and review.clicks == []
@@ -317,11 +317,39 @@ def test_locked_sheet_waits_and_is_written_later(tmp_path, monkeypatch):
     assert ap.flush() is None  # nothing waiting any more
 
 
+def test_sheet_is_plain_and_tidies_older_sheets(tmp_path):
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill
+
+    # a sheet the way 0.5.0-0.5.2 wrote it: blue header, bold colours, ✓ / ✗
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Answers"
+    for c, t in enumerate(("Question", "Result", "My answer", "Correct answer"), 1):
+        ws.cell(1, c, t).fill = PatternFill("solid", fgColor="1F3B73")
+        ws.cell(1, c).font = Font(bold=True, color="FFFFFF")
+    for q in range(1, 41):
+        ws.cell(q + 1, 1, q)
+    ws.cell(4, 2, "\u2713").font = Font(bold=True, color="1E8E3E")
+    ws.cell(4, 3, "A"), ws.cell(4, 4, "A")
+    wb.save(tmp_path / "Answers.xlsx")
+    s = AnswerSheet(tmp_path)
+    assert s.get(3).result == "Correct"
+    s.record(16, result="Incorrect", mine="C", correct="B")
+    ws = openpyxl.load_workbook(tmp_path / "Answers.xlsx").active
+    assert ws.cell(4, 2).value == "Correct" and ws.cell(17, 2).value == "Incorrect"
+    for r in (1, 4, 17):
+        for c in range(1, 5):
+            cell = ws.cell(r, c)
+            assert not cell.font.b and cell.fill.fill_type is None, (r, c)
+            assert cell.font.color is None or cell.font.color.rgb in (None, "FF000000")
+
+
 def test_sheet_has_question_numbers_and_keeps_your_notes(tmp_path):
     import openpyxl
 
     s = AnswerSheet(tmp_path)
-    s.record(3, result="✓", mine="A", correct="A")
+    s.record(3, result="Correct", mine="A", correct="A")
     wb = openpyxl.load_workbook(tmp_path / "Answers.xlsx")
     ws = wb.active
     assert [ws.cell(1, c).value for c in range(1, 5)] == [
@@ -329,10 +357,10 @@ def test_sheet_has_question_numbers_and_keeps_your_notes(tmp_path):
     assert [ws.cell(r, 1).value for r in range(2, 42)] == list(range(1, 41))
     ws.cell(4, 6, "revise this one")  # your own note next to Q3
     wb.save(tmp_path / "Answers.xlsx")
-    AnswerSheet(tmp_path).record(16, result="✗", mine="C", correct="B")
+    AnswerSheet(tmp_path).record(16, result="Incorrect", mine="C", correct="B")
     ws = openpyxl.load_workbook(tmp_path / "Answers.xlsx").active
     assert ws.cell(4, 6).value == "revise this one"
-    assert [ws.cell(17, c).value for c in range(1, 5)] == [16, "✗", "C", "B"]
+    assert [ws.cell(17, c).value for c in range(1, 5)] == [16, "Incorrect", "C", "B"]
 
 
 # ---- watcher: screenshot first, then the autopilot, once per question ------------------------

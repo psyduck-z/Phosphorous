@@ -36,7 +36,7 @@ def _cv2():
 
 MAX_SIDE = 1280      # search on a downscaled copy: fast, still precise enough
 MATCH = 0.75         # normalised match score a disc must reach
-_hint: dict[int, float] = {}  # image width -> radius found last time (fast path)
+_hint: dict[int, tuple[float, float]] = {}  # image width -> (radius, column x) last time
 
 
 def _template(r: float) -> tuple[np.ndarray, np.ndarray]:
@@ -88,15 +88,21 @@ def find_options(img: np.ndarray) -> list[Option]:
     if f < 1.0:
         grey = cv2.resize(grey, (int(w * f), int(h * f)), interpolation=cv2.INTER_AREA)
     hint = _hint.get(w)
+    tries = []
+    if hint:
+        r, cx = hint
+        near = [r * 0.93, r, r * 1.07]
+        x0 = int(max(0, cx - 4 * r))
+        tries.append((near, x0, int(min(grey.shape[1], cx + 4 * r))))  # same column as last time
+        tries.append((near, 0, grey.shape[1]))
+    tries.append((np.geomspace(6, 34, 20), 0, grey.shape[1]))
     found: list[Option] = []
-    for radii in ([hint * 0.93, hint, hint * 1.07] if hint else None,
-                  np.geomspace(6, 34, 20)):
-        if radii is None:
-            continue
-        blobs = [Option(x / f, y / f, r / f) for _, x, y, r in _discs(grey, radii)]
+    for radii, x0, x1 in tries:
+        blobs = [Option((x + x0) / f, y / f, r / f)
+                 for _, x, y, r in _discs(np.ascontiguousarray(grey[:, x0:x1]), radii)]
         found = _best_column(blobs)
         if found:
-            _hint[w] = found[0].r * f
+            _hint[w] = (found[0].r * f, found[0].x * f)
             break
     return found
 

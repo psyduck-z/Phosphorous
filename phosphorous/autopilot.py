@@ -63,8 +63,10 @@ def frame_changed(a: np.ndarray, b: np.ndarray, min_pixels: int = 40) -> bool:
     """Did anything visible change? Sensitive enough for a radio dot."""
     if a.shape != b.shape:
         return True
-    d = np.abs(a[::2, ::2].astype(np.int16) - b[::2, ::2].astype(np.int16)).max(axis=2)
-    return int(np.count_nonzero(d > 24)) >= min_pixels
+    cv2 = op._cv2()
+    d = cv2.absdiff(np.ascontiguousarray(a[::2, ::2]), np.ascontiguousarray(b[::2, ::2]))
+    d = cv2.threshold(d, 24, 255, cv2.THRESH_BINARY)[1]
+    return int(np.count_nonzero(d.reshape(-1, 3).max(axis=1))) >= min_pixels
 
 
 def _similar(a: np.ndarray, b: np.ndarray, limit: float = 3.0) -> bool:
@@ -89,6 +91,9 @@ class Autopilot:
         self.clock = clock
         self.alive = alive
         self._sheets: dict[Path, AnswerSheet] = {}
+        self._button: dict[tuple[int, int], Box] = {}  # screen size -> where the button was
+        self._read: dict = {}  # area -> OCR items, for the frame being looked at
+        self._read_frame = None
 
     @property
     def enabled(self) -> bool:
@@ -127,9 +132,10 @@ class Autopilot:
                 out.note = "answer already in the sheet"
             else:
                 self._wrong(grabber, mon, frame, det, opts, mine, out)
-        result = {"CORRECT": "✓", "INCORRECT": "✗"}.get(det.status, "")
+        result = {"CORRECT": "Correct", "INCORRECT": "Incorrect"}.get(det.status, "")
         sheet.record(det.question, result=result, mine=out.mine, correct=out.correct)
         out.sheet_error = sheet.error
+        self._read_frame, self._read = None, {}
         log.info("Q%s %s: mine=%s correct=%s%s", det.question, det.status, out.mine or "-",
                  out.correct or "-", f" [{out.note}]" if out.note else "")
         return out
@@ -163,7 +169,7 @@ class Autopilot:
         if not self._same_question(after, frame, det):
             out.note, out.retry = "you moved on before the answer showed", True
             return
-        idx = self._read_correct(grabber, mon, frame, after, det, mine)
+        idx = self._read_correct(grabber, mon, frame, after, det, mine, opts)
         out.correct = op.letter(idx) or "?"
         if idx is None:
             out.note = "couldn't tell which answer is marked"
@@ -186,7 +192,7 @@ class Autopilot:
         return None
 
     def _read_correct(self, grabber, mon, before, after, det: Detection,
-                      mine: int | None) -> int | None:
+                      mine: int | None, opts_b: list[op.Option] | None = None) -> int | None:
         # the page may spell it out: "Correct Answer : B"
         h, w = after.shape[:2]
         regions = det.rois(w, h)[:1] if det.tag_box else None
@@ -196,7 +202,8 @@ class Autopilot:
                 if m:
                     return op.LETTERS.index(m.group(1).upper())
         opts_a = op.find_options(after)
-        opts_b = op.find_options(before)
+        if opts_b is None:
+            opts_b = op.find_options(before)
         if not opts_a:
             return None
         score_a = [op.blueness(after, o) for o in opts_a]
@@ -269,7 +276,7 @@ class Autopilot:
         if btn is None:
             return "no Hide Answer button"
         self._click(mon, btn)
-        self._wait_change(grabber, mon, now, timeout=3.0)
+        self._wait_change(grabber, mon, now, timeout=3.0, settle=False)
         return ""
 
     # ---- helpers ------------------------------------------------------------------------
@@ -295,9 +302,12 @@ class Autopilot:
     def _same_question(self, img: np.ndarray, ref: np.ndarray, det: Detection) -> bool:
         """Does ``img`` still show question ``det.question``? (read from its header)"""
         h, w = img.shape[:2]
+        rois = det.rois(w, h)
+        if det.question_box is not None:
+            rois = rois[-1:]  # just the header: the tag itself changes when the answer shows
         d = None
         try:
-            d = self.detector.detect(img, det.rois(w, h), require_tag=False)
+            d = self.detector.detect(img, rois, require_tag=False)
         except Exception:
             log.exception("Could not re-read the question number")
         if d is not None:
@@ -305,14 +315,32 @@ class Autopilot:
         return _similar(ref, img)  # header unreadable: same page if it looks the same
 
     def find_button(self, frame: np.ndarray, pattern: re.Pattern) -> tuple[float, float] | None:
-        """Centre of a button with matching text in the bottom 40% of the screen."""
+        """Centre of a button with matching text in the bottom 40% of the screen.
+
+        Where it was last time is looked at first (a tiny read); then the bottom
+        right, where it normally is; then the whole bottom of the screen.
+        """
         h, w = frame.shape[:2]
-        items = self._ocr(frame, [(0, int(h * 0.6), w, h)])
-        hits = [ln for ln in group_lines(items) if pattern.search(ln.compact.strip(".:|"))]
-        if not hits:
-            return None
-        b = max(hits, key=lambda ln: (ln.box[2], ln.box[3])).box  # right-most, lowest
-        return (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+        areas = []
+        last = self._button.get((w, h))
+        if last is not None:
+            bw, bh = last[2] - last[0], last[3] - last[1]
+            areas.append((max(0, last[0] - bw), max(0, last[1] - 2 * bh),
+                          min(w, last[2] + bw), min(h, last[3] + 2 * bh)))
+        top = int(h * 0.6)
+        areas += [(w // 2, top, w, h), (0, top, w // 2, h)]
+        for area in areas:
+            if self._read_frame is not frame:  # Show and Hide are looked for in one read
+                self._read_frame, self._read = frame, {}
+            if area not in self._read:
+                self._read[area] = self._ocr(frame, [area])
+            items = self._read[area]
+            hits = [ln for ln in group_lines(items) if pattern.search(ln.compact.strip(".:|"))]
+            if hits:
+                b = max(hits, key=lambda ln: (ln.box[2], ln.box[3])).box  # right-most, lowest
+                self._button[(w, h)] = b
+                return (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+        return None
 
     def _ocr(self, frame: np.ndarray, regions: list[Box]) -> list[OcrItem]:
         items: list[OcrItem] = []
@@ -336,15 +364,18 @@ class Autopilot:
         log.info("Click at %s,%s", x, y)
         self.mouse.click(x, y)
 
-    def _wait_change(self, grabber, mon, ref: np.ndarray, timeout: float) -> np.ndarray | None:
-        """Wait for the screen to change and settle; the settled frame, or None."""
+    def _wait_change(self, grabber, mon, ref: np.ndarray, timeout: float,
+                     settle: bool = True) -> np.ndarray | None:
+        """Wait for the screen to change (and settle); that frame, or None."""
         end = self.clock() + timeout
         last = None
         while self.clock() < end:
-            self.sleep(0.2)
+            self.sleep(0.1)
             f = grabber.grab(mon)
             if last is None:
                 if frame_changed(ref, f):
+                    if not settle:
+                        return f
                     last = f
                 continue
             if not frame_changed(last, f, min_pixels=10):

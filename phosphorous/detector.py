@@ -14,6 +14,7 @@ on any OS (see ``tools/evaluate.py``).
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 from dataclasses import dataclass, field
@@ -25,6 +26,8 @@ import numpy as np
 # --------------------------------------------------------------------------- #
 
 Box = tuple[int, int, int, int]  # x0, y0, x1, y1
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -288,10 +291,20 @@ class Detector:
         return items
 
     def detect(self, img: np.ndarray, regions: list[Box] | None = None,
-               require_tag: bool = True) -> Detection | None:
-        """Detect on the whole image, or only inside ``regions`` (image coords)."""
+               require_tag: bool = True, hint: list[Box] | None = None) -> Detection | None:
+        """Detect on the whole image, or only inside ``regions`` (image coords).
+
+        On the whole image, text found near ``hint`` (where the header and tag
+        were last time) is read first, then the rest from the top down, and it
+        stops as soon as the review header is read - most of the page's text is
+        never read at all.
+        """
         if not regions:
-            return parse(self.ocr(img), self.statuses, self.min_conf, require_tag)
+            try:
+                return self._detect_progressive(img, require_tag, hint)
+            except Exception:  # OCR engine internals changed: read everything
+                log.exception("Quick full-screen read failed; reading everything")
+                return parse(self.ocr(img), self.statuses, self.min_conf, require_tag)
         items: list[OcrItem] = []
         for x0, y0, x1, y1 in regions:
             crop = np.ascontiguousarray(img[y0:y1, x0:x1])
@@ -301,3 +314,61 @@ class Detector:
                 b = it.box
                 items.append(OcrItem(it.text, it.conf, (b[0] + x0, b[1] + y0, b[2] + x0, b[3] + y0)))
         return parse(items, self.statuses, self.min_conf, require_tag)
+
+    DET_SIDE = 1280  # where text is looked for in a whole-screen read (then read at full size)
+    BATCH = 6  # text boxes read per step (the recogniser's own batch size)
+
+    def _detect_progressive(self, img: np.ndarray, require_tag: bool,
+                            hint: list[Box] | None) -> Detection | None:
+        with self._lock:
+            eng = self._get_engine()
+            h, w = img.shape[:2]
+            # find the text boxes on a smaller copy (fast), read them at full size (accurate)
+            f = min(1.0, self.DET_SIDE / max(h, w))
+            small = img if f >= 1.0 else _resize(img, f)
+            pre, rh, rw = eng.preprocess(small)
+            record = {"preprocess": {"ratio_h": rh / f, "ratio_w": rw / f}}
+            pre, record = eng.maybe_add_letterbox(pre, record)
+            boxes, _ = eng.auto_text_det(pre)
+            if boxes is None:
+                return None
+            pts = eng._get_origin_points(boxes, record, h, w)
+            crops = eng.get_crop_img_list(img, [p.astype(np.float32) for p in pts])
+        rects = [(int(p[:, 0].min()), int(p[:, 1].min()), int(p[:, 0].max()), int(p[:, 1].max()))
+                 for p in pts]
+        near = _grow(hint, w, h) if hint else []
+
+        def first(i: int):
+            x0, y0, x1, y1 = rects[i]
+            inside = any(x0 < b[2] and x1 > b[0] and y0 < b[3] and y1 > b[1] for b in near)
+            return (0 if inside else 1, y0, x0)
+
+        order = sorted(range(len(rects)), key=first)
+        items: list[OcrItem] = []
+        for k in range(0, len(order), self.BATCH):
+            idx = order[k:k + self.BATCH]
+            with self._lock:
+                res, _ = eng.text_rec([crops[i] for i in idx], False)
+            for i, r in zip(idx, res):
+                items.append(OcrItem(str(r[0]), float(r[1]), rects[i]))
+            det = parse(items, self.statuses, self.min_conf, require_tag)
+            if det is not None:
+                return det
+        return None
+
+
+def _resize(img: np.ndarray, f: float) -> np.ndarray:
+    import cv2  # shipped with the OCR engine
+
+    h, w = img.shape[:2]
+    return cv2.resize(img, (max(1, int(w * f)), max(1, int(h * f))), interpolation=cv2.INTER_AREA)
+
+
+def _grow(boxes: list[Box], w: int, h: int) -> list[Box]:
+    """The regions around last time's header and tag, generously enlarged
+    (the next page can put them a bit elsewhere)."""
+    x0 = min(b[0] for b in boxes)
+    y0 = min(b[1] for b in boxes)
+    x1 = max(b[2] for b in boxes)
+    y1 = max(b[3] for b in boxes)
+    return [(max(0, x0 - 600), max(0, y0 - 150), min(w, x1 + 600), min(h, y1 + 150))]

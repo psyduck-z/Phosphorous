@@ -5,11 +5,13 @@ Per monitor, every ``scan_interval_s``:
 1. Grab the screen and build a tiny thumbnail signature. If nothing changed
    since the last read and nothing is waiting for confirmation, skip OCR.
 2. If the review page was found before, re-read only the two small regions
-   around the tag and the question header (fast path). Otherwise run OCR on
-   the whole screen (rate-limited to ``full_scan_interval_s``).
-3. A capture is only taken once the same question + status has been read on
+   around the tag and the question header (fast path). Otherwise, once the
+   screen has stopped changing, read the whole screen (rate-limited to
+   ``full_scan_interval_s``), starting where the header was last time.
+3. A capture is only taken once the same question + status is on screen on
    ``confirm_scans`` consecutive, visually stable frames - so half-rendered
-   pages and page transitions are never saved.
+   pages and page transitions are never saved. A frame whose header and tag
+   pixels are identical needs no second OCR: it can only read the same.
 4. Each question number is saved once: never twice in a session, and (by
    default, ``if_exists="skip"``) not at all if its file is already in the
    folder - e.g. after a manual capture, or when watching is restarted.
@@ -50,12 +52,37 @@ def changed(a: np.ndarray | None, b: np.ndarray | None) -> bool:
     return float(np.abs(a - b).mean()) > CHANGE_THRESHOLD
 
 
+def same_pixels(a: np.ndarray | None, b: np.ndarray | None, regions: list[Box]) -> bool:
+    """Are these regions (practically) pixel-identical in both frames?"""
+    if a is None or b is None or a.shape != b.shape:
+        return False
+    for x0, y0, x1, y1 in regions:
+        d = np.abs(a[y0:y1, x0:x1].astype(np.int16) - b[y0:y1, x0:x1].astype(np.int16))
+        if np.count_nonzero(d.max(axis=2) > 24) > 3:
+            return False
+    return True
+
+
+BLANK_WAIT = 2.0  # s to wait for a page that's still blank where its header goes
+
+
+def empty(frame: np.ndarray, regions: list[Box]) -> bool:
+    """Nothing drawn in these regions yet (a page that is still loading)."""
+    return all(float(frame[y0:y1:2, x0:x1:2].std()) < 3.0 for x0, y0, x1, y1 in regions
+               if x1 > x0 and y1 > y0)
+
+
 @dataclass
 class MonitorState:
-    sig: np.ndarray | None = None
-    rois: list[Box] | None = None
+    sig: np.ndarray | None = None       # last frame that was read
+    rois: list[Box] | None = None       # where the header and tag were last found
     last_full: float = -1e9
+    blank_since: float | None = None    # header region empty (page loading) since
+    need_full: bool = False             # the quick read missed: read the whole screen once it's still
+    prev: np.ndarray | None = None      # the frame grabbed on the previous tick
+    prev_sig: np.ndarray | None = None
     pending: Detection | None = None
+    pending_frame: np.ndarray | None = None
     pending_sig: np.ndarray | None = None
     pending_count: int = 0
 
@@ -175,22 +202,42 @@ class Watcher(threading.Thread):
         st = self._states.setdefault(idx, MonitorState())
         frame = self.grabber.grab(mon)
         sig = signature(frame)
+        prev, prev_sig = st.prev, st.prev_sig
+        st.prev, st.prev_sig = frame, sig
+        stable = prev_sig is not None and not changed(sig, prev_sig)
+        h, w = frame.shape[:2]
+
+        # same question still on screen, identical where it was read: confirmed without OCR
+        if st.pending is not None:
+            rois = st.pending.rois(w, h)
+            if not changed(sig, st.pending_sig) and same_pixels(frame, st.pending_frame, rois):
+                st.pending_count += 1
+                return self._maybe_confirm(st, mon, frame, st.pending, session)
+
         is_new = changed(sig, st.sig)
-        if not is_new and st.pending is None:
+        if not is_new and st.pending is None and not st.need_full:
             return None
 
         det: Detection | None = None
-        if st.rois:
+        if st.rois and (is_new or st.pending is not None):
             det = self.detector.detect(frame, st.rois)
+        st.sig = sig
         if det is None:
             now = self.clock()
-            if now - st.last_full < self.cfg.full_scan_interval_s:
-                return None  # retry on a later tick; keep old sig so it's still "new"
-            st.last_full = now
-            det = self.detector.detect(frame)
-        st.sig = sig
-        h, w = frame.shape[:2]
-        st.rois = det.rois(w, h) if det else None
+            if st.rois and empty(frame, st.rois):
+                st.blank_since = st.blank_since if st.blank_since is not None else now
+            else:
+                st.blank_since = None
+            loading = st.blank_since is not None and now - st.blank_since < BLANK_WAIT
+            if not stable or loading or now - st.last_full < self.cfg.full_scan_interval_s:
+                # still loading/animating, or just read: look again on a later tick
+                st.need_full = True
+                st.pending, st.pending_count = None, 0
+                return None
+            st.last_full, st.need_full = now, False
+            det = self.detector.detect(frame, hint=st.rois)
+        if det is not None:
+            st.rois = det.rois(w, h)  # kept after a miss: a blank loading frame doesn't lose it
 
         pilot = self.autopilot is not None and self.autopilot.enabled
         if det is None or (det.question in session.saved
@@ -200,17 +247,24 @@ class Watcher(threading.Thread):
 
         same = (st.pending is not None and st.pending.key() == det.key()
                 and not changed(sig, st.pending_sig))
-        st.pending, st.pending_sig = det, sig
-        st.pending_count = st.pending_count + 1 if same else 1
+        count = st.pending_count + 1 if same else 1
+        if not same and stable and same_pixels(frame, prev, det.rois(w, h)):
+            count += 1  # the previous frame showed exactly this too
+        st.pending, st.pending_frame, st.pending_sig, st.pending_count = det, frame, sig, count
+        return self._maybe_confirm(st, mon, frame, det, session)
+
+    def _maybe_confirm(self, st: MonitorState, mon, frame: np.ndarray, det: Detection,
+                       session: Session) -> SavedEvent | None:
         if st.pending_count < max(1, int(self.cfg.confirm_scans)):
             return None
-
-        st.pending, st.pending_count = None, 0
+        st.pending, st.pending_frame, st.pending_count = None, None, 0
+        pilot = self.autopilot is not None and self.autopilot.enabled
         ev = self._save(frame, det, session) if det.question not in session.saved else None
         if pilot and det.question in session.saved and det.question not in session.handled:
             session.handled.add(det.question)  # screenshot first, then the answer
             self._pilot(mon, frame, det, session)
             st.sig, st.last_full = None, -1e9  # the page may have moved on: look again now
+            st.prev = st.prev_sig = None
         return ev
 
     def _pilot(self, mon, frame: np.ndarray, det: Detection, session: Session) -> None:

@@ -3,9 +3,9 @@
     Question | Result | My answer | Correct answer
     1        |        |           |
     ...
-    16       |   ✗    |     C     |       B
+    16       | Incorrect |     C     |       B
 
-Rows 1-40 are written up front. Only these four columns are touched; anything
+Plain cells: no colours, bold or symbols. Rows 1-40 are written up front. Only these four columns are touched; anything
 else you type in the workbook is kept. If Excel has the file open (it locks
 it), the answers wait in memory and are written as soon as it's closed.
 """
@@ -23,12 +23,12 @@ NAME = "Answers.xlsx"
 ROWS = 40
 HEAD = ("Question", "Result", "My answer", "Correct answer")
 COLS = {"result": 2, "mine": 3, "correct": 4}
-GOOD, BAD = "1E8E3E", "D93025"
+OLD_RESULT = {"✓": "Correct", "✗": "Incorrect"}  # what 0.5.0-0.5.2 wrote
 
 
 @dataclass
 class Row:
-    result: str = ""   # "✓" / "✗"
+    result: str = ""   # "Correct" / "Incorrect"
     mine: str = ""     # A-E
     correct: str = ""  # A-E, or "?" when it couldn't be read
 
@@ -54,6 +54,7 @@ class AnswerSheet:
                         if isinstance(q, (int, float)) and q >= 1:
                             vals = {k: str(ws.cell(r, c).value or "").strip()
                                     for k, c in COLS.items()}
+                            vals["result"] = OLD_RESULT.get(vals["result"], vals["result"])
                             self._known[int(q)] = Row(**vals)
                     wb.close()
                 except Exception:
@@ -110,6 +111,8 @@ class AnswerSheet:
         from openpyxl import Workbook
         from openpyxl.styles import Alignment, Font, PatternFill
 
+        plain = dict(font=Font(), fill=PatternFill(), alignment=Alignment())
+
         wb = None
         if self.path.exists():
             try:
@@ -125,38 +128,37 @@ class AnswerSheet:
             wb = Workbook()
             ws = wb.active
             ws.title = "Answers"
-            head_font = Font(bold=True, color="FFFFFF")
-            head_fill = PatternFill("solid", fgColor="1F3B73")
             for c, text in enumerate(HEAD, start=1):
-                cell = ws.cell(1, c, text)
-                cell.font, cell.fill = head_font, head_fill
-                cell.alignment = Alignment(horizontal="center")
-            for col, width in zip("ABCD", (11, 9, 12, 16)):
+                ws.cell(1, c, text)
+            for col, width in zip("ABCD", (10, 10, 11, 15)):
                 ws.column_dimensions[col].width = width
-            ws.freeze_panes = "A2"
         ws = _sheet(wb)
+        # older versions used a coloured header, bold colours and ✓/✗: tidy that once
+        legacy = ws.cell(1, 1).value == HEAD[0] and ws.cell(1, 1).fill.fill_type is not None
+        if legacy:
+            for c in range(1, len(HEAD) + 1):
+                _style(ws.cell(1, c), plain)
 
         rows = {}
         for r in range(2, ws.max_row + 1):
             q = ws.cell(r, 1).value
             if isinstance(q, (int, float)):
                 rows[int(q)] = r
-        center = Alignment(horizontal="center")
         need = max([self.rows, *self._pending]) if self._pending else self.rows
         for q in range(1, need + 1):  # question numbers written up front
             if q not in rows:
                 r = 1 + q if ws.cell(1 + q, 1).value in (None, "") else ws.max_row + 1
-                ws.cell(r, 1, q).alignment = center
+                ws.cell(r, 1, q)
                 rows[q] = r
+        for r in rows.values() if legacy else ():
+            res = ws.cell(r, COLS["result"])
+            if res.value in OLD_RESULT:
+                res.value = OLD_RESULT[res.value]
+            for c in range(1, len(HEAD) + 1):
+                _style(ws.cell(r, c), plain)
         for q, vals in self._pending.items():
-            r = rows[q]
             for k, v in vals.items():
-                cell = ws.cell(r, COLS[k], v)
-                cell.alignment = center
-                if k == "result":
-                    cell.font = Font(bold=True, color=GOOD if v == "✓" else BAD)
-                elif k == "correct":
-                    cell.font = Font(bold=True)
+                ws.cell(rows[q], COLS[k], v)
 
         tmp = self.path.with_name(f"~{self.path.stem}.tmp.xlsx")
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -166,6 +168,11 @@ class AnswerSheet:
         finally:
             if tmp.exists():
                 tmp.unlink(missing_ok=True)
+
+
+def _style(cell, plain: dict) -> None:
+    for k, v in plain.items():
+        setattr(cell, k, v)
 
 
 def _open(path: Path):

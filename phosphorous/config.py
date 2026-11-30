@@ -43,8 +43,8 @@ class Config:
     statuses: list[str] = field(default_factory=lambda: ["CORRECT", "INCORRECT"])
     # "monitor" = the screen the question is on, "all" = every monitor stitched.
     capture: str = "monitor"
-    scan_interval_s: float = 0.6       # how often the screen is checked
-    full_scan_interval_s: float = 2.0  # min gap between whole-screen OCR passes
+    scan_interval_s: float = 0.4       # how often the screen is checked
+    full_scan_interval_s: float = 1.0  # min gap between whole-screen OCR passes
     confirm_scans: int = 2             # identical reads needed before saving
     min_confidence: float = 0.5
     ocr_max_side: int = 2048
@@ -60,7 +60,7 @@ class Config:
     check_for_updates: bool = True
     update_repo: str = "psyduck-z/Phosphorous"
     last_update_check: float = 0.0
-    version: int = 5  # settings format; bumped when a default must be re-applied
+    version: int = 6  # settings format; bumped when a default must be re-applied
 
     @classmethod
     def path(cls) -> Path:
@@ -93,7 +93,12 @@ class Config:
                     if cfg.capture_hotkey == "ctrl+f3":
                         cfg.capture_hotkey = "ctrl+shift x3"
                     cfg.toast_corner = "left"
-                cfg.version = 5
+                if ver < 6:  # faster scanning (only if never changed)
+                    if cfg.scan_interval_s == 0.6:
+                        cfg.scan_interval_s = 0.4
+                    if cfg.full_scan_interval_s == 2.0:
+                        cfg.full_scan_interval_s = 1.0
+                cfg.version = 6
             except Exception:
                 log.exception("Could not read %s, using defaults", p)
         cfg.save()  # writes any new defaults so they are discoverable

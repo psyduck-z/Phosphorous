@@ -178,7 +178,7 @@ try {
 import openpyxl, sys
 ws = openpyxl.load_workbook(sys.argv[1]).active
 rows = {ws.cell(r, 1).value: tuple(ws.cell(r, c).value for c in (2, 3, 4)) for r in range(2, ws.max_row + 1)}
-want = {24: ('\u2717', 'B', 'D'), 31: ('\u2717', 'A', 'C'), 35: ('\u2713', 'D', 'D'), 19: ('\u2713', 'B', 'B')}
+want = {24: ('Incorrect', 'B', 'D'), 31: ('Incorrect', 'A', 'C'), 35: ('Correct', 'D', 'D'), 19: ('Correct', 'B', 'B')}
 for q, w in want.items():
     print(q, ascii(rows.get(q)), 'OK' if rows.get(q) == w else 'WANT %s' % ascii(w))
 assert all(rows.get(q) == w for q, w in want.items())

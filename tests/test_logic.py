@@ -123,7 +123,7 @@ class FakeDetector:
     def warm_up(self):
         pass
 
-    def detect(self, img, regions=None):
+    def detect(self, img, regions=None, hint=None):
         self.calls.append("roi" if regions else "full")
         s = self.g.screen
         if s.startswith("Q"):
@@ -182,7 +182,28 @@ def test_static_screen_is_not_rescanned(tmp_path):
 def test_fast_path_used_after_lock(tmp_path):
     w, g, det = make_watcher(tmp_path)
     run(w, g, ["Q3", "Q3", "Q4", "Q4"])
-    assert det.calls[0] == "full" and det.calls[1:] == ["roi", "roi", "roi"]
+    # one whole-screen read; Q4 read once in the small regions; each confirmed by its
+    # unchanged pixels instead of a second OCR
+    assert det.calls == ["full", "roi"]
+
+
+def test_no_whole_screen_read_while_the_page_is_loading(tmp_path):
+    w, g, det = make_watcher(tmp_path)
+    assert run(w, g, ["Q3", "Q3"]) == ["Q3.png"]
+    det.calls.clear()
+    # a blank frame, then a page still drawing, then the page: no full read on the
+    # moving frames, and the regions from Q3 aren't forgotten
+    assert run(w, g, ["blank", "Q4-a", "Q4", "Q4"]) == ["Q4.png"]
+    assert "full" not in det.calls
+
+
+def test_new_layout_is_read_once_the_screen_is_still(tmp_path):
+    w, g, det = make_watcher(tmp_path)
+    run(w, g, ["Q3", "Q3"])
+    g_det = det.detect
+    det.detect = lambda img, regions=None, hint=None: (
+        None if regions else g_det(img, None, hint))  # Q9's header is somewhere else
+    assert run(w, g, ["Q9", "Q9"]) == ["Q9.png"]
 
 
 def test_inactive_does_nothing(tmp_path):
@@ -354,7 +375,7 @@ def test_faint_popup_defaults_are_upgraded_once(tmp_path, monkeypatch):
     (tmp_path / "config.json").write_text(json.dumps(
         {"version": 2, "toast_size": 18, "toast_opacity": 0.35, "toast_ms": 1100}))
     c = cmod.Config.load()
-    assert (c.toast_size, c.toast_opacity, c.toast_ms) == cmod.NEW_TOAST and c.version == 5
+    assert (c.toast_size, c.toast_opacity, c.toast_ms) == cmod.NEW_TOAST and c.version == 6
     assert c.if_exists == "skip"  # old "number" default made duplicates
     assert (c.hotkey, c.capture_hotkey, c.toast_corner) == ("ctrl x3", "ctrl+shift x3", "left")
     # a size the user picked themselves is kept

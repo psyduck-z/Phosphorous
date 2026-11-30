@@ -82,10 +82,11 @@ After each question's screenshot is saved (always the screenshot first):
 
    | Question | Result | My answer | Correct answer |
    |---|---|---|---|
-   | 15 | ✓ | A | A |
-   | 16 | ✗ | C | B |
+   | 15 | Correct | A | A |
+   | 16 | Incorrect | C | B |
 
-   Question numbers 1-40 are written in from the start. If you add your own
+   Plain cells, no colours or symbols. Question numbers 1-40 are written in
+   from the start. If you add your own
    notes in other columns, they're kept. If Excel has the file open (Excel
    locks it), the answers wait and are written as soon as you close it. The
    red blip and the Settings banner tell you when that happens.
@@ -116,13 +117,17 @@ marked as done, so showing it again retries.
 
 ### How it decides when to take the photo
 
-* Every ~0.6 s it grabs each monitor. If the picture hasn't changed, it skips
+* Every ~0.4 s it grabs each monitor. If the picture hasn't changed, it skips
   the work (so CPU stays near idle on a static page).
-* The first find runs OCR on the whole screen. After that it re-reads only two
-  small regions around the tag and the header, which is fast.
-* It saves only after the same question and result are read on 2 frames in a
-  row with no visual change, so half-loaded pages and page transitions are
-  never saved.
+* Once it knows where the header and the tag are, it re-reads only those two
+  small spots, which is fast. If they've moved (a page laid out differently), it
+  reads the whole screen, but only once the page has stopped loading. It finds
+  where all the text is on a smaller copy of the screen, reads the boxes near
+  where the header was first, and stops as soon as it has the header and tag.
+* It saves only when the same question and result are on 2 frames in a row
+  with no visual change, so half-loaded pages and page transitions are never
+  saved. If the header and tag pixels are identical, the second frame doesn't
+  need reading again.
 * Each question is saved once. If `Q16.png` already exists in the folder,
   for example from capture-now or an earlier run, it's skipped.
 
@@ -160,7 +165,7 @@ are only there:
 | `capture` | `monitor` | `monitor` = screen the question is on, `all` = every monitor |
 | `toast_size` / `toast_opacity` / `toast_ms` | `30` / `0.7` / `1600` | the popup (also in Settings) |
 | `toast_corner` | `left` | `left` or `right` bottom corner |
-| `scan_interval_s` | `0.6` | how often the screen is checked |
+| `scan_interval_s` | `0.4` | how often the screen is checked |
 
 Log file: `%APPDATA%\Phosphorous\phosphorous.log`.
 

@@ -72,7 +72,9 @@ if ($OldSetup) {
     throw "settings not moved over: $($cfg.save_folder) / $($cfg.hotkey)" }
   if (Test-Path $oldData) { Write-Host "(old settings folder still there: $((Get-ChildItem $oldData).Name -join ', '))" }
   Stop-Process -Id $app.Id -Force; Start-Sleep 2
-  Remove-Item "$env:APPDATA\Phosphorus\config.json"   # the rest of the test starts fresh
+  # the rest of the test: default settings with a save folder (no Settings window at start)
+  @{ save_folder = "$env:RUNNER_TEMP\my-shots"; version = 6 } | ConvertTo-Json |
+    Set-Content "$env:APPDATA\Phosphorus\config.json"
   Write-Host "Upgrade from the old name (folder, shortcut, Apps entry, autostart, settings) OK"
 }
 

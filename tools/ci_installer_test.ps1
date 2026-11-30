@@ -12,7 +12,10 @@ $lnk = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Phosphorus.lnk"
 $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $uninstKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{9FFB98C1-DAF4-4E24-BCC5-F76DBFB38C46}_is1"
 
-function Count($pattern) { @(Select-String -Path $log -Pattern $pattern -ErrorAction SilentlyContinue).Count }
+function Count($pattern) {
+  if (-not (Test-Path $log)) { return 0 }
+  @(Select-String -Path $log -Pattern $pattern -ErrorAction SilentlyContinue).Count
+}
 function Fail($msg) { Get-Content $log -Tail 30 -ErrorAction SilentlyContinue; throw $msg }
 function Start-App {
   $before = Count "ready \(hotkey"

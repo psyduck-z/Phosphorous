@@ -710,6 +710,8 @@ def main(argv: list[str] | None = None) -> int:
 
 def check_update_cli() -> int:
     """Diagnose updates: both routes must reach GitHub (exit code 0)."""
+    import urllib.error
+
     repo = Config.load().update_repo
     ok = True
     for route in ("api", "page"):
@@ -718,6 +720,11 @@ def check_update_cli() -> int:
             log.info("check-update %s: OK (%s)", route,
                      f"update {info.version}" if info else "up to date")
         except ConnectionError as e:
+            cause = e.__cause__
+            if isinstance(cause, urllib.error.HTTPError) and cause.code in (403, 429):
+                # GitHub answered (so it can be reached), it's just rationing a shared IP
+                log.info("check-update %s: reachable, but rate-limited right now", route)
+                continue
             ok = False
             log.error("check-update %s: FAILED - %s", route, e)
     return 0 if ok else 1

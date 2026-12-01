@@ -317,6 +317,33 @@ def test_locked_sheet_waits_and_is_written_later(tmp_path, monkeypatch):
     assert ap.flush() is None  # nothing waiting any more
 
 
+def test_quitting_while_excel_has_the_sheet_keeps_the_answers(tmp_path, monkeypatch):
+    import phosphorus.sheet as sh
+
+    real = sh.os.replace
+    locked = {"on": False}
+
+    def replace(a, b):
+        if locked["on"] and Path(b).name == sh.NAME:
+            raise PermissionError(13, "in use")
+        return real(a, b)
+
+    monkeypatch.setattr(sh.os, "replace", replace)
+    AnswerSheet(tmp_path).record(3, result="Correct", mine="A", correct="A")  # Excel not open yet
+    locked["on"] = True
+    review = Review([Page(mine=2, correct=4)])
+    ap = pilot(review, tmp_path)
+    handle(ap, review, tmp_path)
+    assert ap.close() == [tmp_path / sh.ASIDE]  # quit with Excel still open: kept aside
+    locked["on"] = False  # next time (Excel closed): merged in, and the extra file goes
+    later = AnswerSheet(tmp_path)
+    assert later.get(16).correct == "E" and later.has_correct(16)
+    later.record(17, result="Correct", mine="B", correct="B")
+    fresh = AnswerSheet(tmp_path)
+    assert [fresh.get(q).correct for q in (3, 16, 17)] == ["A", "E", "B"]
+    assert not (tmp_path / sh.ASIDE).exists()
+
+
 def test_sheet_is_plain_and_tidies_older_sheets(tmp_path):
     import openpyxl
     from openpyxl.styles import Font, PatternFill
@@ -432,7 +459,7 @@ def test_moving_on_before_show_answer_clicks_nothing(tmp_path):
     assert out.later and review.clicks == []
     assert not review.pages[1].revealed
     row = AnswerSheet(tmp_path).get(16)
-    assert (row.mine, row.correct) == ("C", "")  # your answer is kept, the right one later
+    assert (row.mine, row.correct) == ("C", "?")  # your answer is kept, the right one later (never blank)
 
 
 def test_moving_on_during_show_answer_doesnt_read_or_hide_the_next_one(tmp_path):
@@ -442,7 +469,8 @@ def test_moving_on_during_show_answer_doesnt_read_or_hide_the_next_one(tmp_path)
     assert out.retry and out.correct == ""
     assert len(review.clicks) == 1  # no Hide Answer on Q17
     assert not review.pages[1].revealed
-    assert AnswerSheet(tmp_path).get(17).correct == ""
+    assert AnswerSheet(tmp_path).get(17).correct == ""  # Q17 untouched
+    assert AnswerSheet(tmp_path).get(16).correct == "?"  # Q16 to do: "?" until then
 
 
 def test_moving_on_before_hide_answer(tmp_path):
@@ -478,7 +506,7 @@ def test_watcher_does_it_when_you_come_back(tmp_path):
     review.held = True  # busy with the mouse while Q16 comes up
     for _ in range(3):
         w.tick()
-    assert review.clicks == [] and AnswerSheet(tmp_path).get(16).correct == ""
+    assert review.clicks == [] and AnswerSheet(tmp_path).get(16).correct == "?"
     review.held = False
     review.i = 1
     for _ in range(3):
@@ -582,3 +610,46 @@ def test_watching_isnt_held_up_while_you_use_the_mouse(tmp_path):
     for _ in range(3):
         w.tick()
     assert (tmp_path / "Q17.png").exists()
+
+
+def test_one_misread_total_doesnt_change_the_test_length(tmp_path):
+    pages = [Page(q=1, total=5, status="CORRECT", mine=0), Page(q=2, total=85, status="CORRECT",
+                                                                  mine=0),  # "of 5" misread
+             Page(q=3, total=5, status="CORRECT", mine=1)]
+    review = Review(pages)
+    w = _watch(review, tmp_path)
+    for i in range(3):
+        review.i = i
+        for _ in range(4):
+            w.tick()
+    assert w.missing() == (5, [4, 5])
+    from openpyxl import load_workbook
+
+    assert load_workbook(tmp_path / "Answers.xlsx").active.max_row == 41  # no rows up to 85
+
+
+def test_a_pick_read_before_isnt_lost_to_a_bad_read(tmp_path):
+    review = Review([Page(q=16, mine=2, correct=4)])
+    AnswerSheet(tmp_path).record(16, result="Incorrect", mine="C", correct="?")
+    review.pages[0].mine = None  # this time the dot can't be seen (pointer over it)
+    handle(pilot(review, tmp_path), review, tmp_path)
+    row = AnswerSheet(tmp_path).get(16)
+    assert (row.mine, row.correct) == ("C", "E")
+
+
+def test_long_question_on_a_page_that_never_holds_still_is_kept_plain(tmp_path):
+    review = Review([Page(q=16, status="CORRECT", mine=2)])
+    w = _watch(review, tmp_path)
+    w.cfg.scroll_capture = True
+    calls = []
+
+    def never_still(*a, **k):
+        calls.append(1)
+        w.autopilot.deferred = "page"
+        return None
+
+    w.autopilot.full_page = never_still
+    for _ in range(60):
+        w.tick()
+    assert (tmp_path / "Q16.png").exists() and 16 not in w._session.tall
+    assert len(calls) == 10  # tried a few times, then left alone

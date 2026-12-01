@@ -39,7 +39,7 @@ _BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 def build_path(folder: Path, template: str, if_exists: str, **fields) -> Path | None:
     try:
         name = template.format(**fields)
-    except (KeyError, IndexError, ValueError):
+    except Exception:  # a template Settings let through: {question.x}, {status[0]}...
         name = "Q{question}".format(**fields)
     name = _BAD.sub("_", name).strip(" .") or "capture"
     p = folder / f"{name}.png"

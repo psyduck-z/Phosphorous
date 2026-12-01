@@ -127,8 +127,9 @@ def build(frames: list[np.ndarray]) -> Strip | None:
         return None
     strip = Strip(union(moves), frames[0])
     for f in frames[1:]:
-        if not strip.add(f):
-            break  # can't follow it from here (or it stopped): keep what's stitched
+        if strip.add(f) is None:
+            break  # can't follow it from here: keep what's stitched
+        # 0: something else changed (a hover), the pane didn't move: the next one may
     return strip
 
 

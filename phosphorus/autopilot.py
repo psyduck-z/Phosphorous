@@ -118,6 +118,7 @@ class Autopilot:
         self._read_frame = None
         self._opts: tuple[np.ndarray | None, list] = (None, [])
         self._gave_up = -1e9  # when waiting for the mouse last ran out
+        self.deferred = ""  # why full_page last said "not now": "mouse" or "page"
         self.reacted = 0.0  # s the screen took to start changing, in the last wait
         self._end_wait = 0.6  # s without movement that means a pane is at its end
         self._mouse_lock = threading.RLock()  # watcher and capture-now never scroll at once
@@ -143,6 +144,22 @@ class Autopilot:
                 s.flush()
             return next((s.error for s in waiting if s.error), "")
 
+    def close(self, timeout: float = 5.0) -> list[Path]:
+        """Quitting: write the answers still waiting for Excel; those that still can't
+        be written are kept in a file of their own (merged in next time). Its paths."""
+        if not self._mouse_lock.acquire(timeout=timeout):
+            return []
+        try:
+            kept = []
+            for s in self._sheets.values():
+                if s.pending and not s.flush():
+                    p = s.save_aside()
+                    if p is not None:
+                        kept.append(p)
+            return kept
+        finally:
+            self._mouse_lock.release()
+
     # ---- one question --------------------------------------------------------------
     def handle(self, grabber, mon: dict, frame: np.ndarray, det: Detection,
                folder: Path, alive: Callable[[], bool] | None = None) -> Outcome:
@@ -162,12 +179,13 @@ class Autopilot:
         mine = op.selected(frame, opts)
         out.mine = op.letter(mine)
         sheet = self.sheet(folder)
+        before = sheet.get(det.question)
 
         unanswered = det.status in NOT_ANSWERED
         if unanswered:
             out.mine = NONE
-        elif not out.mine:
-            out.mine = "?"  # couldn't see which one is picked: say so, don't leave it blank
+        elif not out.mine:  # couldn't see which one is picked: what was read last time, or "?"
+            out.mine = before.mine if before.mine not in ("", "?", NONE) else "?"
         if det.status == "CORRECT":
             out.correct = out.mine  # nothing to click
         elif det.status == "INCORRECT" or unanswered:
@@ -181,7 +199,8 @@ class Autopilot:
         result = RESULT.get(det.status, "")
         if det.total:
             sheet.rows = max(sheet.rows, det.total)  # every question of this test has a row
-        sheet.record(det.question, result=result, mine=out.mine, correct=out.correct)
+        # still to do (put off / interrupted): "?" for now, never a blank cell
+        sheet.record(det.question, result=result, mine=out.mine, correct=out.correct or "?")
         out.sheet_error = sheet.error
         self._read_frame, self._read = None, {}
         log.info("Q%s %s: mine=%s correct=%s%s", det.question, det.status, out.mine or "-",
@@ -216,9 +235,11 @@ class Autopilot:
         if not points:
             return frame
         if not self.alive() or not self._wait_idle():
+            self.deferred = "mouse"
             return None
         now = grabber.grab(mon)
         if frame_changed(frame, now):
+            self.deferred = "page"
             return None  # the page is already moving on: keep the screenshot, finish it later
         for p in points:
             self.mouse.scroll(*self._screen(mon, p), -PAGE_STEP)

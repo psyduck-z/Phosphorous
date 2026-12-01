@@ -136,6 +136,7 @@ TAG_RE = re.compile(
 )
 QUESTION_RE = re.compile(r"(?<!\d)(\d{1,3})of(\d{1,3})(?!\d)")
 SEQUENCE_RE = re.compile(r"sequence(\d{1,3})(?!\d)")
+SEQ_TEXT_RE = re.compile(r"(review)?sequence\d{1,3}")
 QUESTION_WORD_RE = re.compile(r"(ques|uest|stion|tion|ion|on)")
 
 
@@ -189,7 +190,12 @@ def parse(items: list[OcrItem], statuses: set[str] | None = None,
     # ---- result tag -------------------------------------------------------
     tag: tuple[float, Line, str] | None = None
     for line in lines:
-        m = TAG_RE.search(line.compact)
+        # the whole row, and each OCR piece on its own: a word right after the tag
+        # ("INCORRECT Flag") would otherwise run into it. Not the pieces joined with
+        # "|": that would let "Show Answer" + "Correct" pass as a tag.
+        texts = [line.compact] + ([compact(i.text) for i in line.items] if len(line.items) > 1
+                                  else [])
+        m = next(filter(None, (TAG_RE.search(t) for t in texts)), None)
         if not m:
             continue
         status = STATUS_WORDS[m.group(1)]
@@ -209,7 +215,8 @@ def parse(items: list[OcrItem], statuses: set[str] | None = None,
     sequences: list[int] = []
     for line in lines:
         found = [SEQUENCE_RE.findall(v) for v in line.variants()]
-        sequences += [int(x) for x in max(found, key=len)]
+        # same count: the pieces win ("Sequence 27" + "2" is 27, not 272)
+        sequences += [int(x) for x in max(reversed(found), key=len)]
 
     # ---- "Question N of M" ------------------------------------------------
     best: tuple[float, int, int | None, Line] | None = None
@@ -233,8 +240,11 @@ def parse(items: list[OcrItem], statuses: set[str] | None = None,
                 score += 2.0
             a = c.rfind("|", 0, m.start()) + 1
             b = c.find("|", m.end())
-            if len(c[a:b if b >= 0 else len(c)]) > 24:  # long sentence: "fall by 2 of 3 parts..."
+            # long sentence: "fall by 2 of 3 parts..." ("Review Sequence 11" beside it doesn't count)
+            if len(SEQ_TEXT_RE.sub("", c[a:b if b >= 0 else len(c)])) > 24:
                 score -= 3.0
+            if m.start() >= 2 and c[m.start() - 1] == "|" and c[m.start() - 2].isdigit():
+                score -= 2.0  # the number may be cut in two ("Question 1" | "1 of 35")
             if tag_box and line.box[1] < tag_box[1]:  # header sits above the tag
                 score += 0.5
             if best is None or score > best[0]:
@@ -245,7 +255,7 @@ def parse(items: list[OcrItem], statuses: set[str] | None = None,
         return Detection(q, tot, status, min(tag_conf, qline.conf), tag_box, qline.box)
 
     if sequences:  # header unreadable but "Review Sequence N" is
-        seq_line = next(l for l in lines if SEQUENCE_RE.search(l.compact))
+        seq_line = next(ln for ln in lines if any(SEQUENCE_RE.search(v) for v in ln.variants()))
         return Detection(sequences[0], None, status, min(tag_conf, seq_line.conf),
                          tag_box, seq_line.box)
     return None

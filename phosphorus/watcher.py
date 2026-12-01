@@ -25,7 +25,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
@@ -105,10 +105,13 @@ class Session:
     waits: dict[int, int] = field(default_factory=dict)  # put off: you were using the mouse
     tall: set[int] = field(default_factory=set)  # long question still to be saved whole
     paths: dict[int, Path] = field(default_factory=dict)
-    total: int | None = None  # "of 35"
+    total: int | None = None  # "of 35" (the one read most often: one misread can't change it)
+    totals: dict[int, int] = field(default_factory=dict)  # each "of N" read -> how often
+    unsettled: dict[int, int] = field(default_factory=dict)  # long question: page kept changing
 
 
 MAX_WAITS = 50  # put off this often (mouse in use): give up on clicking that one
+MAX_UNSETTLED = 10  # a long question whose page never holds still (a clock?): keep the plain one
 
 
 MAX_TRIES = 3  # per question, when the page keeps moving on mid-way
@@ -308,7 +311,8 @@ class Watcher(threading.Thread):
         pilot = self.autopilot is not None and self.autopilot.enabled
         ev = None
         if det.total:
-            session.total = max(session.total or 0, det.total)
+            session.totals[det.total] = session.totals.get(det.total, 0) + 1
+            session.total = max(session.totals, key=session.totals.get)
         if det.question not in session.saved:
             ev = self._save(frame, det, session, mon)
         elif det.question in session.tall:  # a long question put off earlier: now whole
@@ -336,8 +340,14 @@ class Watcher(threading.Thread):
 
     def _finish_tall(self, mon, frame: np.ndarray, det: Detection, session: Session) -> None:
         tall = self._whole_question(mon, frame, det)
-        if tall is None:
-            return  # still not now
+        if tall is None:  # still not now
+            if getattr(self.autopilot, "deferred", "") == "page":
+                n = session.unsettled[det.question] = session.unsettled.get(det.question, 0) + 1
+                if n >= MAX_UNSETTLED:
+                    session.tall.discard(det.question)
+                    log.info("Q%s: the page never held still; keeping the plain screenshot",
+                             det.question)
+            return
         session.tall.discard(det.question)
         path = session.paths.get(det.question)
         if tall is not frame and path is not None:
@@ -348,6 +358,8 @@ class Watcher(threading.Thread):
                 log.error("Could not save the full-length %s: %s", path, e)
 
     def _pilot(self, mon, frame: np.ndarray, det: Detection, session: Session) -> None:
+        if session.total and det.total != session.total:
+            det = replace(det, total=session.total)  # the sheet gets the test's real length
         try:
             out = self.autopilot.handle(self.grabber, mon, frame, det, session.folder)
         except Exception:

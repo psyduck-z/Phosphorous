@@ -47,6 +47,7 @@ MOD_VKS = {0x10: "shift", 0xA0: "shift", 0xA1: "shift",
 TAP_RE = re.compile(r"^([a-z+]+?)\s*[x×*]\s*([2-5])$")
 GAP = 0.45       # max seconds between taps
 HOLD = 0.6       # a tap is a short press; holding longer doesn't count
+STUCK = 5.0      # a key "held" this long missed its key-up (Win+L, Ctrl+Alt+Del): forget it
 
 
 @dataclass(frozen=True)
@@ -112,6 +113,16 @@ def normalize(spec: str) -> str:
     return "+".join(mods + [parts[-1]])
 
 
+def clash(a: str, b: str) -> bool:
+    """Two tap shortcuts on the same keys ("Ctrl ×2" and "Ctrl ×3"): the shorter
+    one always fires first, so the other could never be used."""
+    try:
+        pa, pb = parse_spec(a), parse_spec(b)
+    except ValueError:
+        return False
+    return isinstance(pa, Taps) and isinstance(pb, Taps) and pa.mods == pb.mods
+
+
 def pretty(spec: str) -> str:
     """'ctrl x3' -> 'Ctrl ×3', 'ctrl+f2' -> 'Ctrl+F2'."""
     try:
@@ -142,6 +153,7 @@ class TapDetector:
         self.wanted = wanted
         self.clock = clock
         self.held: set[str] = set()
+        self.down_at: dict[str, float] = {}  # when each held key went down
         self.chord: set[str] = set()     # modifiers pressed during the current tap
         self.dirty = False               # another key was pressed: not a tap
         self.started = 0.0
@@ -158,12 +170,18 @@ class TapDetector:
                 self.count = 0
             return None
         if down:
+            # a key-up the hook never saw (it happened on the lock screen) mustn't
+            # block every tap after it
+            for m in [m for m in self.held if m != mod and t - self.down_at.get(m, t) > STUCK]:
+                self.held.discard(m)
             if not self.held:
                 self.chord, self.dirty, self.started = set(), False, t
             self.held.add(mod)
+            self.down_at.setdefault(mod, t)
             self.chord.add(mod)
             return None
         self.held.discard(mod)
+        self.down_at.pop(mod, None)
         if self.held:
             return None
         chord = frozenset(self.chord)
@@ -277,8 +295,9 @@ class HotkeyListener(threading.Thread):
 
         if taps:
             if install():
-                log.info("Tap shortcuts active: %s", ", ".join(pretty(s) for s, _ in self.bindings
-                                                                if isinstance(parse_spec(s), Taps)))
+                log.info("Tap shortcuts active: %s", ", ".join(
+                    pretty("+".join(m for m in MOD_ORDER if m in t.mods) + f" x{t.count}")
+                    for t in taps))
                 # Windows silently drops a hook that ever answers too slowly; renew it
                 user32.SetTimer(None, 0, 60_000, None)
             else:

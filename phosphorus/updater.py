@@ -228,6 +228,10 @@ def check(repo: str, timeout: float = 15.0, routes: tuple[str, ...] = ("api", "p
 
 def download(info: UpdateInfo, dest_dir: Path,
              progress: Callable[[float], None] = lambda f: None) -> Path:
+    sha = info.sha256 or _fetch_sha(info.url)
+    if not sha:  # never install something that can't be checked
+        raise ValueError("The update's checksum couldn't be fetched, so it can't be checked. "
+                         "Try again later.")
     dest_dir.mkdir(parents=True, exist_ok=True)
     path = dest_dir / info.name
     h = hashlib.sha256()
@@ -240,10 +244,21 @@ def download(info: UpdateInfo, dest_dir: Path,
             done += len(chunk)
             if total:
                 progress(min(1.0, done / total))
-    if info.sha256 and h.hexdigest().lower() != info.sha256.lower():
+    if h.hexdigest().lower() != sha.lower():
         path.unlink(missing_ok=True)
         raise ValueError("Downloaded update is corrupted (checksum mismatch)")
     return path
+
+
+def _fetch_sha(url: str, timeout: float = 30.0) -> str | None:
+    """The release's "<file>.sha256" next to the download; None if it can't be had."""
+    try:
+        with _open(url + ".sha256", timeout) as r:
+            sha = r.read(200).decode("ascii", "replace").split()[0]
+    except Exception as e:
+        log.info("No checksum for %s: %s", url, e)
+        return None
+    return sha if re.fullmatch(r"[0-9a-fA-F]{64}", sha) else None
 
 
 def extract(zip_path: Path, staging: Path) -> Path:
@@ -301,7 +316,12 @@ def apply(zip_path: Path, app_dir: Path, wait_pid: int, log_path: Path,
     """Stage the update and start the helper. Caller should exit right after."""
     if sys.platform != "win32":
         raise RuntimeError("Self-update is only supported for the Windows build")
-    work = Path(tempfile.mkdtemp(prefix="phos-update-"))
+    # staged inside the app's own folder: the helper's Move-Item (PowerShell 5.1) can't
+    # move folders from %TEMP% on C: to an app on another drive
+    try:
+        work = Path(tempfile.mkdtemp(prefix=STAGE, dir=app_dir))
+    except OSError:
+        work = Path(tempfile.mkdtemp(prefix=STAGE))
     new_root = extract(zip_path, work / "staging")
     helper = work / "apply-update.ps1"
     helper.write_text(HELPER, encoding="utf-8")
@@ -358,11 +378,14 @@ def due(last_check: float, every_s: float = 24 * 3600) -> bool:
     return time.time() - (last_check or 0) >= every_s
 
 
+STAGE = "~update-"  # where an update is unpacked before it's swapped in
+
+
 def cleanup_old_files() -> None:
-    """Remove *.old leftovers of a previous update (best effort)."""
+    """Remove *.old and staging leftovers of a previous update (best effort)."""
     if not can_self_update():
         return
-    for p in app_dir().glob("*.old"):
+    for p in [*app_dir().glob("*.old"), *app_dir().glob(STAGE + "*")]:
         try:
             shutil.rmtree(p) if p.is_dir() else p.unlink()
         except OSError:

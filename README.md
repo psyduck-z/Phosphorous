@@ -103,7 +103,10 @@ After each question's screenshot is saved (always the screenshot first):
    stand out when you revise. Question numbers 1-40 are written in from the
    start. If you add your own notes in other columns, they're kept. If Excel has the file open (Excel
    locks it), the answers wait and are written as soon as you close it. The
-   red blip and the Settings banner tell you when that happens.
+   red blip and the Settings banner tell you when that happens. If you quit
+   Phosphorus before closing Excel, they're kept in
+   `Answers (waiting for Excel).xlsx` and merged in (that file then goes) the
+   next time Phosphorus writes to that folder.
 
 You're in charge of the page: before each click it checks the same question is
 still on screen, and it doesn't click while you're holding a mouse button or
@@ -179,7 +182,8 @@ Below that you'll find:
 
 *Save changes* lights up once you've changed something.
 
-Everything is stored in `%APPDATA%\Phosphorus\config.json`. Some extra keys
+Everything is stored in `%APPDATA%\Phosphorus\config.json` (if it's ever
+damaged, it's kept as `config (unreadable).json` and the defaults are used). Some extra keys
 are only there:
 
 | key | default | meaning |
@@ -216,7 +220,8 @@ tray menu and in Settings → Updates (*Check now* checks immediately).
 Installing does the following:
 
 1. downloads the release zip
-2. verifies its SHA-256 against the checksum published with the release
+2. verifies its SHA-256 against the checksum published with the release (if
+   that can't be fetched, nothing is installed)
 3. closes Phosphorus and swaps in the new files (rolling back if anything
    fails)
 4. starts the new version

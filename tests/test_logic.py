@@ -479,3 +479,96 @@ def test_capture_now_fills_in_the_answer(tmp_path):
     m.stop()
     m.join(5)
     assert logged == [(9, "INCORRECT", True, True)]
+
+
+# ---- headers and tags read in pieces --------------------------------------------------------
+
+def _row(*parts, y=10):
+    """OCR pieces side by side on one row: (text, x0, x1)."""
+    return [OcrItem(t, 0.95, (x0, y, x1, y + 20)) for t, x0, x1 in parts]
+
+
+TAG = _row(("My Answer : INCORRECT", 50, 300), y=100)
+
+
+def test_sequence_found_only_in_the_pieces_doesnt_crash():
+    d = parse(_row(("Review Sequence 27", 0, 200), ("27 of", 205, 250)) + TAG)
+    assert d is not None and d.question == 27
+
+
+def test_header_cut_by_the_cursor_next_to_the_sequence():
+    d = parse(_row(("Question 1", 0, 100), ("1 of 35", 105, 170),
+                   ("Review Sequence 11", 200, 380)) + TAG)
+    assert (d.question, d.total) == (11, 35)
+
+
+def test_sequence_digits_dont_run_into_the_next_piece():
+    d = parse(_row(("Review Sequence 27", 0, 200), ("2", 205, 215)) + TAG)
+    assert d.question == 27
+
+
+def test_tag_with_a_word_right_after_it():
+    d = parse(_row(("Question 5 of 35", 0, 200)) +
+              _row(("My Answer : INCORRECT", 50, 300), ("Flag", 310, 350), y=100))
+    assert (d.question, d.status) == (5, "INCORRECT")
+
+
+def test_show_answer_beside_the_word_correct_is_not_a_tag():
+    assert parse(_row(("Question 5 of 35", 0, 200)) +
+                 _row(("Show Answer", 50, 200), ("Correct", 210, 280), y=100)) is None
+
+
+# ---- tap shortcuts --------------------------------------------------------------------------
+
+def _taps(det, vk, n, t):
+    hits = []
+    for _ in range(n):
+        det.key(vk, True, t)
+        hits.append(det.key(vk, False, t + 0.05))
+        t += 0.2
+    return hits, t
+
+
+def test_taps_still_work_after_the_lock_screen_ate_a_key_up():
+    from phosphorus.hotkey import TapDetector, parse_spec
+
+    det = TapDetector([parse_spec("ctrl x3")])
+    det.key(0x5B, True, 0.0)  # Win down, L... and Win's key-up happens on the lock screen
+    det.key(0x4C, True, 0.1)
+    hits, _ = _taps(det, 0xA2, 3, 60.0)  # back at the desktop a minute later
+    assert hits[-1] == parse_spec("ctrl x3")
+
+
+def test_holding_a_key_is_still_not_a_tap():
+    from phosphorus.hotkey import TapDetector, parse_spec
+
+    det = TapDetector([parse_spec("ctrl x3")])
+    hits, t = _taps(det, 0xA2, 2, 0.0)
+    for i in range(80):  # held for 8 s: the keyboard repeats key-downs
+        det.key(0xA2, True, t + i * 0.1)
+    assert det.key(0xA2, False, t + 8.0) is None
+
+
+def test_two_tap_shortcuts_on_the_same_keys_clash():
+    from phosphorus.hotkey import clash
+
+    assert clash("ctrl x3", "ctrl x2") and clash("ctrl+shift x3", "shift+ctrl x2")
+    assert not clash("ctrl x3", "ctrl+shift x3") and not clash("ctrl x3", "ctrl+f2")
+
+
+def test_odd_file_name_templates_fall_back(tmp_path):
+    for t in ("{question.x}", "{question[0]}", "{status[0]}"):
+        assert build_path(tmp_path, t, "skip", question=4, total=9, status="").name == "Q4.png"
+
+
+def test_damaged_config_is_kept_aside_and_saves_are_whole(tmp_path, monkeypatch):
+    import phosphorus.config as cmod
+
+    monkeypatch.setattr(cmod, "data_dir", lambda: tmp_path)
+    (tmp_path / "config.json").write_text('{"save_folder": "D:/Exams", "hotk')  # cut off
+    c = cmod.Config.load()
+    assert c.save_folder == "" and (tmp_path / "config (unreadable).json").exists()
+    c.save_folder = "D:/Exams"
+    c.save()
+    assert json.loads((tmp_path / "config.json").read_text())["save_folder"] == "D:/Exams"
+    assert not list(tmp_path.glob("*.tmp"))

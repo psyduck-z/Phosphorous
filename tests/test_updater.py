@@ -190,3 +190,23 @@ def test_check_with_no_network_at_all_is_a_quiet_connection_error():
     # the real code path, no fakes: every socket is blocked (tests/conftest.py)
     with pytest.raises(ConnectionError):
         updater.check("psyduck-z/Phosphorous", timeout=2)
+
+
+def test_download_without_a_checksum_is_refused(tmp_path, monkeypatch):
+    data = b"MZ installer"
+
+    def fake_open(url, timeout, **k):
+        if url.endswith(".sha256"):
+            raise TimeoutError("timed out")  # the checksum file couldn't be fetched
+        return FakeResponse(data)
+
+    monkeypatch.setattr(updater, "_open", fake_open)
+    info = updater.UpdateInfo("0.6.0", "https://x/s.exe", len(data), None, "", "",
+                              "Phosphorus-Setup.exe", "setup")
+    with pytest.raises(ValueError, match="checksum"):
+        updater.download(info, tmp_path)
+    assert not (tmp_path / "Phosphorus-Setup.exe").exists()
+    good = hashlib.sha256(data).hexdigest()
+    monkeypatch.setattr(updater, "_open", lambda url, timeout, **k: FakeResponse(
+        f"{good}  Phosphorus-Setup.exe\n".encode() if url.endswith(".sha256") else data))
+    assert updater.download(info, tmp_path).read_bytes() == data  # fetched, then checked

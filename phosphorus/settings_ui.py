@@ -21,7 +21,7 @@ from PIL import Image, ImageDraw, ImageTk
 
 from . import __version__, winutil
 from .capture import build_path
-from .hotkey import describe, normalize, parse_spec, pretty
+from .hotkey import clash, describe, normalize, parse_spec, pretty
 
 log = logging.getLogger(__name__)
 
@@ -800,8 +800,14 @@ class SettingsWindow:
                 n = getattr(self.app, "answer_count", 0)
                 if ans.correct and ans.correct != "?":
                     what = f"Q{ans.question}: {ans.correct}"
-                    if ans.mine and ans.mine != ans.correct:
+                    if ans.mine == "-":
+                        what += " (not answered)"
+                    elif ans.mine and ans.mine != ans.correct:
                         what += f" (you picked {ans.mine})"
+                elif getattr(ans, "later", False):
+                    what = f"Q{ans.question}: answer read once you leave the mouse alone"
+                elif getattr(ans, "retry", False):
+                    what = f"Q{ans.question}: answer read when you're back on it"
                 else:
                     what = f"Q{ans.question}: couldn't read the answer"
                 lines.append(f"{what}  ·  {n} answer{'s' if n != 1 else ''} written")
@@ -911,9 +917,13 @@ class SettingsWindow:
         if v["hotkey"] == v["capture_hotkey"]:
             self._say("The two shortcuts must be different")
             return
+        if clash(v["hotkey"], v["capture_hotkey"]):
+            self._say("Tapping the same key(s) can't do two things: pick other keys for one")
+            return
         try:
-            v["filename_template"].format(question=1, total=2, status="X")
-        except (KeyError, IndexError, ValueError):
+            for status in ("X", ""):  # "" when a page has no tag (capture-now)
+                v["filename_template"].format(question=1, total=2, status=status)
+        except Exception:
             self._say("File name: use only {question} {total} {status}")
             return
         if v["save_folder"]:

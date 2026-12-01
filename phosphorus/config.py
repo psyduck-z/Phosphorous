@@ -6,10 +6,12 @@ import json
 import logging
 import os
 import sys
+import threading
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 log = logging.getLogger(__name__)
+_SAVE_LOCK = threading.Lock()  # Settings (main thread) and the updater both save
 
 
 OLD_NAME = "Phosphorous"  # the app's name (misspelt) before 0.6.0
@@ -130,11 +132,22 @@ class Config:
                 cfg.version = 7
             except Exception:
                 log.exception("Could not read %s, using defaults", p)
+                try:  # keep it for a look (a hand edit gone wrong), don't just overwrite it
+                    os.replace(p, p.with_name("config (unreadable).json"))
+                except OSError:
+                    pass
+                cfg = cls()
         cfg.save()  # writes any new defaults so they are discoverable
         return cfg
 
     def save(self) -> None:
+        """Written whole or not at all (new file, then swapped in): a crash or two
+        saves at once can't leave a half-written file that resets everything."""
         try:
-            self.path().write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
+            with _SAVE_LOCK:
+                p = self.path()
+                tmp = p.with_name(f"{p.name}.{threading.get_ident()}.tmp")
+                tmp.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
+                os.replace(tmp, p)
         except Exception:
             log.exception("Could not write config")

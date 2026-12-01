@@ -8,7 +8,9 @@
 Plain text; the rows of wrong (and unanswered) questions are bright red. Rows 1-40 are written
 up front. Only these four columns are touched; anything else you type in the
 workbook is kept. If Excel has the file open (it locks
-it), the answers wait in memory and are written as soon as it's closed.
+it), the answers wait in memory and are written as soon as it's closed. Quit
+before that and they're kept in "Answers (waiting for Excel).xlsx", which is
+merged in (and removed) the next time Phosphorus writes to that folder.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 NAME = "Answers.xlsx"
+ASIDE = "Answers (waiting for Excel).xlsx"  # answers kept when quitting while Excel had it open
 ROWS = 40
 HEAD = ("Question", "Result", "My answer", "Correct answer")
 COLS = {"result": 2, "mine": 3, "correct": 4}
@@ -43,26 +46,56 @@ class AnswerSheet:
         self._pending: dict[int, dict[str, str]] = {}
         self._known: dict[int, Row] | None = None
         self.error = ""  # last write problem, "" when everything is on disk
+        self._aside: bool | None = None  # answers from an earlier quit: None = not looked yet
 
     # ---- reading ----------------------------------------------------------------
     def _load_known(self) -> dict[int, Row]:
+        self._adopt_aside()
         if self._known is None:
-            self._known = {}
-            if self.path.exists():
-                try:
-                    wb = _open(self.path)
-                    ws = _sheet(wb)
-                    for r in range(2, ws.max_row + 1):
-                        q = ws.cell(r, 1).value
-                        if isinstance(q, (int, float)) and q >= 1:
-                            vals = {k: str(ws.cell(r, c).value or "").strip()
-                                    for k, c in COLS.items()}
-                            vals["result"] = OLD_RESULT.get(vals["result"], vals["result"])
-                            self._known[int(q)] = Row(**vals)
-                    wb.close()
-                except Exception:
-                    log.exception("Could not read %s", self.path)
+            try:
+                self._known = _rows(self.path)
+            except PermissionError:  # locked right now: look again next time
+                log.warning("Can't read %s yet (locked)", self.path)
+                return {}
+            except Exception:
+                log.exception("Could not read %s", self.path)
+                self._known = {}
         return self._known
+
+    def _adopt_aside(self) -> None:
+        """Answers kept aside when Phosphorus quit while Excel had the sheet: written next."""
+        if self._aside is not None:
+            return
+        aside = self.path.with_name(ASIDE)
+        try:
+            rows = _rows(aside)
+        except Exception:
+            log.exception("Could not read %s", aside)
+            return  # tried again next time
+        self._aside = aside.exists()
+        rows = {q: r for q, r in rows.items() if any(vars(r).values())}
+        for q, row in rows.items():
+            mine = self._pending.setdefault(q, {})
+            for k, v in vars(row).items():
+                if v:
+                    mine.setdefault(k, v)  # what was just read wins over the older kept one
+        if rows:
+            log.info("Merging %d answer(s) kept in %s", len(rows), aside)
+
+    def save_aside(self) -> Path | None:
+        """Quitting with answers still waiting for Excel: keep them in a file of their own."""
+        if not self._pending:
+            return None
+        other = AnswerSheet(self.path.parent, self.rows)
+        other.path = self.path.with_name(ASIDE)
+        other._aside = False
+        other._pending = {q: dict(v) for q, v in self._pending.items()}
+        if not other.flush():
+            log.error("Could not keep the waiting answers: %s", other.error)
+            return None
+        log.warning("%d answer(s) kept in %s (Excel had %s open)", len(self._pending),
+                    other.path, NAME)
+        return other.path
 
     def get(self, q: int) -> Row:
         row = Row(**vars(self._load_known().get(q, Row())))
@@ -88,6 +121,7 @@ class AnswerSheet:
         return bool(self._pending)
 
     def flush(self) -> bool:
+        self._adopt_aside()
         if not self._pending:
             return True
         try:
@@ -108,6 +142,9 @@ class AnswerSheet:
                 setattr(row, k, v)
         self._pending.clear()
         self.error = ""
+        if self._aside:  # its answers are in the sheet now
+            self.path.with_name(ASIDE).unlink(missing_ok=True)
+            self._aside = False
         return True
 
     def _write(self) -> None:
@@ -120,11 +157,15 @@ class AnswerSheet:
         if self.path.exists():
             try:
                 wb = _open(self.path)
-            except PermissionError:
+            except OSError:  # locked, still syncing (OneDrive), drive gone: not now, later
                 raise
             except Exception:  # not a workbook any more: keep it, start a fresh one
                 log.exception("%s is unreadable; starting a new one", self.path)
                 bad = self.path.with_name(f"{self.path.stem} (unreadable).xlsx")
+                n = 2
+                while bad.exists():  # never over an earlier one
+                    bad = self.path.with_name(f"{self.path.stem} (unreadable {n}).xlsx")
+                    n += 1
                 os.replace(self.path, bad)
                 wb = None
         if wb is None:
@@ -181,6 +222,25 @@ class AnswerSheet:
         finally:
             if tmp.exists():
                 tmp.unlink(missing_ok=True)
+
+
+def _rows(path: Path) -> dict[int, Row]:
+    """The answers in a sheet ({} if there's no file)."""
+    out: dict[int, Row] = {}
+    if not path.exists():
+        return out
+    wb = _open(path)
+    try:
+        ws = _sheet(wb)
+        for r in range(2, ws.max_row + 1):
+            q = ws.cell(r, 1).value
+            if isinstance(q, (int, float)) and q >= 1:
+                vals = {k: str(ws.cell(r, c).value or "").strip() for k, c in COLS.items()}
+                vals["result"] = OLD_RESULT.get(vals["result"], vals["result"])
+                out[int(q)] = Row(**vals)
+    finally:
+        wb.close()
+    return out
 
 
 def _style(cell, plain: dict) -> None:

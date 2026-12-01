@@ -105,7 +105,8 @@ class App:
         self.hotkey_problem = ""
         self.save_problem = ""
         self.sheet_problem = ""
-        self.answer_count = 0  # answers written to Answers.xlsx since the app started
+        self.answer_count = 0  # questions with their answer in Answers.xlsx since the app started
+        self._answered: set[tuple[str, int]] = set()  # (folder, question): each counted once
         self.last_answer = None  # autopilot.Outcome
         self.session_count = 0  # screenshots saved since the app started (Settings shows it)
         self.last_saved: Path | None = None
@@ -387,7 +388,9 @@ class App:
         self.q.put(("update_state", "checking"))
         try:
             info = updater.check(self.cfg.update_repo)
-        except ConnectionError as e:
+        except Exception as e:  # offline, or GitHub answered something unexpected
+            if not isinstance(e, ConnectionError):
+                log.exception("Update check failed")
             self.update_error = str(e)
             self.q.put(("update_result", ("offline", None, manual)))
             return
@@ -475,8 +478,9 @@ class App:
             self.save_problem = ""
             self._refresh_tray()
         elif kind == "answer":
-            if payload.correct:
-                self.answer_count += 1
+            if payload.correct and payload.correct != "?":
+                self._answered.add((self.cfg.save_folder or "", payload.question))
+                self.answer_count = len(self._answered)
             self.last_answer = payload
             if payload.sheet_error != self.sheet_problem:
                 self.sheet_problem = payload.sheet_error
@@ -505,10 +509,14 @@ class App:
         elif kind == "install":
             self.install_update()
         elif kind == "update_state":
-            self.update_state = payload
+            if self.update_state != "downloading":  # a check meanwhile mustn't re-enable Install
+                self.update_state = payload
             self._refresh_tray()
         elif kind == "update_result":
             state, info, manual = payload
+            if self.update_state == "downloading":  # the one being downloaded stays the one
+                self._refresh_tray()
+                return
             self.update_state = state if state != "available" else "idle"
             if info is not None:
                 self.update_info = info
@@ -565,6 +573,10 @@ class App:
         self._stopping = True
         self.watcher.stop()
         self.manual.stop()
+        try:  # answers still waiting for Excel aren't lost
+            self.autopilot.close()
+        except Exception:
+            log.exception("Could not write the waiting answers")
         self.hotkey.stop()
         try:
             self.tray.stop()

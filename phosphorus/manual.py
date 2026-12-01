@@ -28,6 +28,8 @@ log = logging.getLogger(__name__)
 class ManualResult:
     path: Path
     detection: Detection | None
+    frame: np.ndarray | None = None  # the screen as grabbed (before any stitching)
+    monitor: dict | None = None
 
 
 def pick_screen(frames: list[np.ndarray], detector) -> tuple[int, Detection | None]:
@@ -66,7 +68,9 @@ def capture_now(cfg, detector, grabber, folder: Path, cursor: tuple[int, int] | 
     image = whole if whole is not None else frames[idx]
     if whole is None and det is not None and pager is not None and cfg.scroll_capture:
         try:  # a question taller than the screen: one stitched picture of all of it
-            image = pager(grabber, monitors[idx], image, det)
+            paged = pager(grabber, monitors[idx], image, det)
+            if paged is not None:  # None: not now (mouse in use): the screen as it is
+                image = paged
         except Exception:
             log.exception("Long-question capture failed; saving the screen as it is")
 
@@ -83,7 +87,7 @@ def capture_now(cfg, detector, grabber, folder: Path, cursor: tuple[int, int] | 
     save_png(image, path)
     log.info("Manual capture -> %s (%s)", path,
              f"Q{det.question} {det.status or 'no tag'}" if det else "no question found")
-    return ManualResult(path, det)
+    return ManualResult(path, det, frames[idx], monitors[idx])
 
 
 class ManualCapturer(threading.Thread):
@@ -93,9 +97,10 @@ class ManualCapturer(threading.Thread):
                  on_done: Callable[[ManualResult], None],
                  on_question_saved: Callable[[int], None] = lambda q: None,
                  on_error: Callable[[str], None] = lambda m: None,
-                 pager: Callable | None = None):
+                 pager: Callable | None = None, recorder: Callable | None = None):
         super().__init__(name="phosphorus-manual", daemon=True)
         self.pager = pager
+        self.recorder = recorder  # (grabber, mon, frame, det, folder): fill in Answers.xlsx
         self.cfg = cfg
         self.detector = detector
         self.grabber_factory = grabber_factory
@@ -123,6 +128,12 @@ class ManualCapturer(threading.Thread):
                 if res.detection is not None:
                     self.on_question_saved(res.detection.question)
                 self.on_done(res)
+                det = res.detection
+                if self.recorder is not None and det is not None and det.status:
+                    try:  # logged like a watched question (after the screenshot)
+                        self.recorder(grabber, res.monitor, res.frame, det, job[0])
+                    except Exception:
+                        log.exception("Recording the answer of a manual capture failed")
             except OSError as e:
                 log.exception("Manual capture failed")
                 self.on_error(f"Can't save to {job[0]}: {e.strerror or e}")

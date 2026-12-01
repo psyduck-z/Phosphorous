@@ -45,6 +45,7 @@ def _move_old_settings(old: Path, new: Path) -> None:
         pass
 
 
+ALL_STATUSES = ("CORRECT", "INCORRECT", "NOT ANSWERED", "UNANSWERED")
 OLD_TOAST = (18, 0.35, 1100)
 NEW_TOAST = (30, 0.7, 1600)
 
@@ -62,8 +63,8 @@ class Config:
     # one file per question: watching skips a question already in the folder,
     # Ctrl+F3 replaces it. "number" keeps every copy (Q16 (2).png ...).
     if_exists: str = "skip"
-    # Which result tags count as a review screen.
-    statuses: list[str] = field(default_factory=lambda: ["CORRECT", "INCORRECT"])
+    # Which result tags count as a review screen (every question: right, wrong, skipped).
+    statuses: list[str] = field(default_factory=lambda: list(ALL_STATUSES))
     # "monitor" = the screen the question is on, "all" = every monitor stitched.
     capture: str = "monitor"
     scan_interval_s: float = 0.4       # how often the screen is checked
@@ -86,7 +87,7 @@ class Config:
     check_for_updates: bool = True
     update_repo: str = "psyduck-z/Phosphorous"
     last_update_check: float = 0.0
-    version: int = 6  # settings format; bumped when a default must be re-applied
+    version: int = 7  # settings format; bumped when a default must be re-applied
 
     @classmethod
     def path(cls) -> Path:
@@ -124,7 +125,9 @@ class Config:
                         cfg.scan_interval_s = 0.4
                     if cfg.full_scan_interval_s == 2.0:
                         cfg.full_scan_interval_s = 1.0
-                cfg.version = 6
+                if ver < 7 and sorted(cfg.statuses) == ["CORRECT", "INCORRECT"]:
+                    cfg.statuses = list(ALL_STATUSES)  # skipped questions are captured too
+                cfg.version = 7
             except Exception:
                 log.exception("Could not read %s, using defaults", p)
         cfg.save()  # writes any new defaults so they are discoverable

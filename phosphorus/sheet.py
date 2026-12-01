@@ -5,7 +5,7 @@
     ...
     16       | Incorrect |     C     |       B
 
-Plain text; the rows of wrong answers are bright red. Rows 1-40 are written
+Plain text; the rows of wrong (and unanswered) questions are bright red. Rows 1-40 are written
 up front. Only these four columns are touched; anything else you type in the
 workbook is kept. If Excel has the file open (it locks
 it), the answers wait in memory and are written as soon as it's closed.
@@ -25,13 +25,14 @@ ROWS = 40
 HEAD = ("Question", "Result", "My answer", "Correct answer")
 COLS = {"result": 2, "mine": 3, "correct": 4}
 RED = "FF0000"  # wrong answers' rows
+WRONG = ("Incorrect", "Not answered")
 OLD_RESULT = {"✓": "Correct", "✗": "Incorrect"}  # what 0.5.0-0.5.2 wrote
 
 
 @dataclass
 class Row:
-    result: str = ""   # "Correct" / "Incorrect"
-    mine: str = ""     # A-E
+    result: str = ""   # "Correct" / "Incorrect" / "Not answered"
+    mine: str = ""     # A-E, "-" when not answered, "?" when it couldn't be read
     correct: str = ""  # A-E, or "?" when it couldn't be read
 
 
@@ -163,7 +164,7 @@ class AnswerSheet:
                 ws.cell(rows[q], COLS[k], v)
         red = PatternFill("solid", fgColor=RED)
         for r in rows.values():  # wrong answers: the row in bright red
-            wrong = ws.cell(r, COLS["result"]).value == "Incorrect"
+            wrong = ws.cell(r, COLS["result"]).value in WRONG
             for c in range(1, len(HEAD) + 1):
                 cell = ws.cell(r, c)
                 ours = cell.fill.fill_type == "solid" and str(cell.fill.fgColor.rgb)[-6:] == RED

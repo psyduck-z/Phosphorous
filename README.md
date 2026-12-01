@@ -7,6 +7,7 @@ CBT review page, it saves a screenshot of the whole screen named after the
 question number (`Q16.png`, `Q20.png`, ...). The page must show:
 
 * the result tag **`My Answer : CORRECT`** / **`My Answer : INCORRECT`**
+  (or `NOT ANSWERED` for a question you skipped)
 * the header **`Question 16 of 35`** (cross-checked against `Review Sequence 16`)
 
 Then it fills in **`Answers.xlsx`** for you: for each wrong answer it clicks
@@ -57,7 +58,11 @@ zip, and run `Phosphorus.exe`.
 3. Go through the questions as usual. Each one is saved once and its answer
    goes into `Answers.xlsx` (see below). On a wrong one, wait a moment while
    it shows and hides the answer before moving on.
-4. Tap Ctrl three times again to stop. It stops clicking right away.
+4. Tap Ctrl three times again to stop. It stops clicking right away. If any
+   question of the test (1 to the "of 35") wasn't captured, a small window
+   lists them, such as `Not captured yet: Q7, Q19`. Open those with watching on
+   and they're added. A question already in the folder or in Answers.xlsx from
+   an earlier go counts as captured.
 
 **Tap Ctrl+Shift three times** (hold both, let go, three times) **to save a
 screenshot right now**, named after the question number
@@ -78,7 +83,7 @@ After each question's screenshot is saved (always the screenshot first):
 1. It reads which option you picked: the blue dot. A is the top option, then
    B, C, ...
 2. **Correct:** your answer is the right one, so it's written down as is.
-   **Incorrect:** it clicks **Show Answer**, waits for the page to change, and
+   **Incorrect** or **Not answered:** it clicks **Show Answer**, waits for the page to change, and
    finds the option that turned blue (or, if it's marked another way, such as
    green, a tick or a highlighted row, the one whose row changed). If the
    answer list is too long for the screen, it scrolls down to look, then
@@ -91,8 +96,10 @@ After each question's screenshot is saved (always the screenshot first):
    |---|---|---|---|
    | 15 | Correct | A | A |
    | 16 | Incorrect | C | B |
+   | 17 | Not answered | - | D |
 
-   Plain text; the rows of wrong answers are filled **bright red**, so they
+   Nothing is left blank: what couldn't be read is written as **`?`**.
+   Plain text; the rows of wrong and unanswered questions are filled **bright red**, so they
    stand out when you revise. Question numbers 1-40 are written in from the
    start. If you add your own notes in other columns, they're kept. If Excel has the file open (Excel
    locks it), the answers wait and are written as soon as you close it. The
@@ -100,8 +107,12 @@ After each question's screenshot is saved (always the screenshot first):
 
 You're in charge of the page: before each click it checks the same question is
 still on screen, and it doesn't click while you're holding a mouse button or
-moving the pointer. If you move on before it's done, nothing is clicked on the
-next question; the one you left is done when you come back to it.
+moving the pointer. Watching doesn't stop for that: it waits under a second,
+keeps watching, and clicks as soon as you leave the mouse alone (the
+screenshot, result and your answer are written straight away). If you move on
+before it's done, nothing is clicked on the next question; the one you left is
+done when you come back to it. A long question is saved whole the same way.
+Capture-now (Ctrl+Shift ×3) fills in Answers.xlsx too.
 
 It only ever clicks the *Show Answer* / *Hide Answer* button, found by reading
 its text on screen, never anything else, and it never moves to another
@@ -181,7 +192,7 @@ are only there:
 | `manual_filename_template` | `Q{question}` | name for capture-now shots, e.g. `Q{question} {status}` |
 | `filename_template` | `Q{question}` | fields: `{question}` `{total}` `{status}` |
 | `if_exists` | `skip` | `skip`: one file per question (watching skips, capture-now replaces). `overwrite`: both replace. `number`: keep every copy as `Q16 (2).png` |
-| `statuses` | `["CORRECT","INCORRECT"]` | which tags trigger a capture |
+| `statuses` | `["CORRECT","INCORRECT","NOT ANSWERED","UNANSWERED"]` | which tags trigger a capture |
 | `capture` | `monitor` | `monitor` = screen the question is on, `all` = every monitor |
 | `toast_size` / `toast_opacity` / `toast_ms` | `30` / `0.7` / `1600` | the popup (also in Settings) |
 | `toast_corner` | `left` | `left` or `right` bottom corner |

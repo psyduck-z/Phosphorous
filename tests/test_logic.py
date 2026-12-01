@@ -1,5 +1,6 @@
 """Fast tests (no OCR model needed): parsing rules + when-to-capture logic."""
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -375,7 +376,7 @@ def test_faint_popup_defaults_are_upgraded_once(tmp_path, monkeypatch):
     (tmp_path / "config.json").write_text(json.dumps(
         {"version": 2, "toast_size": 18, "toast_opacity": 0.35, "toast_ms": 1100}))
     c = cmod.Config.load()
-    assert (c.toast_size, c.toast_opacity, c.toast_ms) == cmod.NEW_TOAST and c.version == 6
+    assert (c.toast_size, c.toast_opacity, c.toast_ms) == cmod.NEW_TOAST and c.version == 7
     assert c.if_exists == "skip"  # old "number" default made duplicates
     assert (c.hotkey, c.capture_hotkey, c.toast_corner) == ("ctrl x3", "ctrl+shift x3", "left")
     # a size the user picked themselves is kept
@@ -416,3 +417,65 @@ def test_settings_move_over_from_the_old_name(tmp_path, monkeypatch):
     old.mkdir()
     (old / "config.json").write_text('{"save_folder": "D:/shots", "version": 6}')
     assert cmod.Config.load().save_folder == "E:/new"  # only once: never over newer settings
+
+
+# ---- every question: skipped ones, long ones put off, capture-now logged ---------------------
+
+def test_unanswered_tag_is_a_review_screen():
+    for text, status in (("My Answer : NOT ANSWERED", "NOT ANSWERED"),
+                         ("MyAnswer:Unanswered", "UNANSWERED")):
+        items = [OcrItem(text, 0.95, (10, 60, 200, 74)),
+                 OcrItem("Question 7 of 35", 0.95, (300, 10, 420, 26))]
+        d = parse(items, set(Config().statuses))
+        assert d is not None and (d.question, d.status) == (7, status)
+
+
+def test_skipped_questions_are_watched_after_an_update(tmp_path, monkeypatch):
+    import phosphorus.config as cmod
+
+    monkeypatch.setattr(cmod, "data_dir", lambda: tmp_path)
+    (tmp_path / "config.json").write_text(json.dumps(
+        {"version": 6, "statuses": ["CORRECT", "INCORRECT"]}))
+    assert "NOT ANSWERED" in Config.load().statuses
+    (tmp_path / "config.json").write_text(json.dumps({"version": 6, "statuses": ["INCORRECT"]}))
+    assert Config.load().statuses == ["INCORRECT"]  # a choice of your own stays
+
+
+def test_long_question_put_off_is_finished_when_it_is_back(tmp_path):
+    from phosphorus.watcher import Watcher
+
+    class Pager:
+        enabled = False
+        answers = [None, None]  # mouse in use twice, then free
+
+        def full_page(self, grabber, mon, frame, det):
+            if self.answers:
+                return self.answers.pop(0)
+            return np.zeros((300, 192, 3), np.uint8)  # the whole question, taller
+
+    g = FakeGrabber()
+    w = Watcher(Config(save_folder=str(tmp_path), full_scan_interval_s=0.0), FakeDetector(g),
+                lambda: g, autopilot=Pager())
+    w.grabber = g
+    w.activate(tmp_path)
+    assert run(w, g, ["Q5", "Q5"]) == ["Q5.png"]
+    from PIL import Image
+    assert Image.open(tmp_path / "Q5.png").size == (192, 108)  # the screen for now
+    run(w, g, ["Q5"] * 6)
+    assert Image.open(tmp_path / "Q5.png").size == (192, 300)  # then the whole question
+
+
+def test_capture_now_fills_in_the_answer(tmp_path):
+    from phosphorus.manual import ManualCapturer
+
+    g = MultiGrabber(["exam"])
+    logged = []
+    m = ManualCapturer(Config(), LabelDetector(g, {"exam": (9, "INCORRECT")}), lambda: g,
+                       on_done=lambda r: None,
+                       recorder=lambda gr, mon, frame, det, folder: logged.append(
+                           (det.question, det.status, frame is not None, mon is not None)))
+    m.start()
+    m.request(tmp_path)
+    m.stop()
+    m.join(5)
+    assert logged == [(9, "INCORRECT", True, True)]

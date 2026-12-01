@@ -76,6 +76,7 @@ def empty(frame: np.ndarray, regions: list[Box]) -> bool:
 @dataclass
 class MonitorState:
     sig: np.ndarray | None = None       # last frame that was read
+    read: np.ndarray | None = None      # ... the frame itself
     rois: list[Box] | None = None       # regions around where the header and tag were found
     anchors: list[Box] | None = None    # ... and exactly where they were
     last_full: float = -1e9
@@ -101,6 +102,13 @@ class Session:
     saved: set[int] = field(default_factory=set)
     handled: set[int] = field(default_factory=set)  # autopilot done with it
     tries: dict[int, int] = field(default_factory=dict)
+    waits: dict[int, int] = field(default_factory=dict)  # put off: you were using the mouse
+    tall: set[int] = field(default_factory=set)  # long question still to be saved whole
+    paths: dict[int, Path] = field(default_factory=dict)
+    total: int | None = None  # "of 35"
+
+
+MAX_WAITS = 50  # put off this often (mouse in use): give up on clicking that one
 
 
 MAX_TRIES = 3  # per question, when the page keeps moving on mid-way
@@ -149,6 +157,37 @@ class Watcher(threading.Thread):
         with self._lock:
             if self._session is not None:
                 self._session.saved.add(question)
+
+    def mark_handled(self, question: int) -> None:
+        """A manual capture already wrote this question's answer."""
+        with self._lock:
+            if self._session is not None:
+                self._session.handled.add(question)
+
+    def missing(self) -> tuple[int | None, list[int]]:
+        """("of N", the questions of 1..N not captured): neither saved while
+        watching nor already in the folder or in Answers.xlsx."""
+        with self._lock:
+            session = self._session
+        if session is None or not session.total:
+            return None, []
+        total = session.total
+        done = set(session.saved)
+        rows = None
+        if self.autopilot is not None and self.autopilot.enabled:
+            from .sheet import AnswerSheet
+
+            rows = AnswerSheet(session.folder)
+        statuses = list(self.cfg.statuses) + [""]
+        for q in range(1, total + 1):
+            if q in done:
+                continue
+            if any(build_path(session.folder, self.cfg.filename_template, "skip", question=q,
+                              total=total, status=s) is None for s in statuses):
+                done.add(q)  # its screenshot is in the folder (from before)
+            elif rows is not None and rows.get(q).result:
+                done.add(q)
+        return total, [q for q in range(1, total + 1) if q not in done]
 
     def deactivate(self) -> None:
         self._active.clear()
@@ -219,14 +258,17 @@ class Watcher(threading.Thread):
                 st.pending_count += 1
                 return self._maybe_confirm(st, mon, frame, st.pending, session)
 
-        is_new = changed(sig, st.sig)
+        # the thumbnail can miss a page that only differs in its text (same layout,
+        # short question): the header and tag themselves are compared too
+        is_new = changed(sig, st.sig) or (
+            st.sig is not None and bool(st.rois) and not same_pixels(frame, st.read, st.rois))
         if not is_new and st.pending is None and not st.need_full:
             return None
 
         det: Detection | None = None
         if st.rois and (is_new or st.pending is not None):
             det = self.detector.detect(frame, st.rois, hint=st.anchors)
-        st.sig = sig
+        st.sig, st.read = sig, frame
         if det is None:
             now = self.clock()
             if st.rois and empty(frame, st.rois):
@@ -245,7 +287,7 @@ class Watcher(threading.Thread):
             st.rois, st.anchors = det.rois(w, h), [det.tag_box, det.question_box]
 
         pilot = self.autopilot is not None and self.autopilot.enabled
-        if det is None or (det.question in session.saved
+        if det is None or (det.question in session.saved and det.question not in session.tall
                            and (not pilot or det.question in session.handled)):
             st.pending, st.pending_count = None, 0
             return None
@@ -265,8 +307,15 @@ class Watcher(threading.Thread):
         st.pending, st.pending_frame, st.pending_count = None, None, 0
         pilot = self.autopilot is not None and self.autopilot.enabled
         ev = None
+        if det.total:
+            session.total = max(session.total or 0, det.total)
         if det.question not in session.saved:
             ev = self._save(frame, det, session, mon)
+        elif det.question in session.tall:  # a long question put off earlier: now whole
+            self._finish_tall(mon, frame, det, session)
+        if det.question in session.tall:  # still put off: look again soon, same screen or not
+            st.sig, st.last_full = None, -1e9
+            st.prev = st.prev_sig = None
         if pilot and det.question in session.saved and det.question not in session.handled:
             session.handled.add(det.question)  # screenshot first, then the answer
             self._pilot(mon, frame, det, session)
@@ -274,8 +323,9 @@ class Watcher(threading.Thread):
             st.prev = st.prev_sig = None
         return ev
 
-    def _whole_question(self, mon, frame: np.ndarray, det: Detection) -> np.ndarray:
-        """A question taller than the screen: one stitched picture of all of it."""
+    def _whole_question(self, mon, frame: np.ndarray, det: Detection) -> np.ndarray | None:
+        """A question taller than the screen: one stitched picture of all of it.
+        None: not now (mouse in use, page changing): try again when it's back."""
         if self.autopilot is None or not self.cfg.scroll_capture or self.cfg.capture == "all":
             return frame
         try:
@@ -284,16 +334,33 @@ class Watcher(threading.Thread):
             log.exception("Long-question capture failed; saving the screen as it is")
             return frame
 
+    def _finish_tall(self, mon, frame: np.ndarray, det: Detection, session: Session) -> None:
+        tall = self._whole_question(mon, frame, det)
+        if tall is None:
+            return  # still not now
+        session.tall.discard(det.question)
+        path = session.paths.get(det.question)
+        if tall is not frame and path is not None:
+            try:
+                save_png(tall, path)
+                log.info("Q%s saved whole (long question)", det.question)
+            except OSError as e:
+                log.error("Could not save the full-length %s: %s", path, e)
+
     def _pilot(self, mon, frame: np.ndarray, det: Detection, session: Session) -> None:
         try:
             out = self.autopilot.handle(self.grabber, mon, frame, det, session.folder)
         except Exception:
             log.exception("Autopilot failed on Q%s", det.question)
             return
-        if out.retry:
+        if out.retry:  # it had clicked already: only a few more goes
             n = session.tries[det.question] = session.tries.get(det.question, 0) + 1
             if n < MAX_TRIES:
                 session.handled.discard(det.question)  # again when it's back on screen
+        elif out.later:  # nothing clicked yet: again as soon as you leave the mouse alone
+            n = session.waits[det.question] = session.waits.get(det.question, 0) + 1
+            if n < MAX_WAITS:
+                session.handled.discard(det.question)
         try:
             self.on_answer(out)
         except Exception:
@@ -326,6 +393,7 @@ class Watcher(threading.Thread):
             self.on_error(f"Can't save to {session.folder}: {e.strerror or e}")
             return None
         session.saved.add(det.question)
+        session.paths[det.question] = path
         log.info("Saved %s (Q%s %s, conf %.2f)", path, det.question, det.status, det.confidence)
         ev = SavedEvent(path, det)
         try:
@@ -333,10 +401,6 @@ class Watcher(threading.Thread):
         except Exception:
             log.exception("on_saved callback failed")
         if mon is not None:  # saved (and shown) first; a long question then becomes one tall picture
-            tall = self._whole_question(mon, frame, det)
-            if tall is not frame:
-                try:
-                    save_png(tall, path)
-                except OSError as e:
-                    log.error("Could not save the full-length %s: %s", path, e)
+            session.tall.add(det.question)
+            self._finish_tall(mon, frame, det, session)
         return ev

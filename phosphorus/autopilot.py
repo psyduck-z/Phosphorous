@@ -4,13 +4,14 @@ For every question the watcher saves (screenshot first, always):
 
 1. Read which option you picked (the blue dot) from the screenshot.
 2. CORRECT: that's the right answer too. Nothing is clicked.
-   INCORRECT: click "Show Answer", wait for the page to change, and see which
+   INCORRECT (or NOT ANSWERED): click "Show Answer", wait for the page to change, and see which
    option got marked (blue; otherwise the one whose row changed). If none of
    the visible ones did, scroll the answer list and keep looking (long answer
    lists), then scroll back. Then click the same button again (it now says
    "Hide Answer") so the page is back as it was.
    If you opened the answer yourself, it's read as it is and left open.
 3. Write Question / Result / My answer / Correct answer to Answers.xlsx.
+   Something that couldn't be read is written as "?", never left blank.
 
 Moving to the next question is up to you, and you win: before every click the
 page is checked to still be the same question, and nothing is clicked while
@@ -42,13 +43,17 @@ log = logging.getLogger(__name__)
 SHOW_RE = re.compile(r"^(show|view|reveal)(the)?answ?[e3]?rs?$")
 HIDE_RE = re.compile(r"^(hide|close)(the)?answ?[e3]?rs?$")
 # "Correct Answer : B" (if the page spells the letter out)
+NOT_ANSWERED = ("NOT ANSWERED", "UNANSWERED")
+NONE = "-"  # "My answer" of a question you didn't answer
+RESULT = {"CORRECT": "Correct", "INCORRECT": "Incorrect",
+          "NOT ANSWERED": "Not answered", "UNANSWERED": "Not answered"}
 LABEL_RE = re.compile(r"correctansw?[e3]?r?[:;.|]*\(?([a-h])\)?(?![a-z0-9])")
 
 MAX_SCROLLS = 6
 PAGE_STEP = 3        # wheel notches per step when capturing a long question
 MAX_PAGE_STEPS = 25  # ~ a dozen screens: enough for any question
 PAGE_MEMORY = 300_000_000  # bytes of screenshots kept while scrolling one pane
-IDLE_WAIT = 3.0  # how long to wait for you to let go of the mouse before a click
+IDLE_WAIT = 0.8  # how long to wait for you to let go of the mouse (then: later, watching goes on)
 SCROLL_POLL = 0.05  # s between looks while scrolling (a scrolled pane settles fast)
 
 
@@ -61,6 +66,7 @@ class Outcome:
     revealed: bool = False
     hidden: bool = False  # "Hide Answer" clicked afterwards
     retry: bool = False   # the page moved on half-way: do it again when it's back
+    later: bool = False   # nothing was clicked yet (you were using the mouse): just try again
     note: str = ""
     sheet_error: str = ""
 
@@ -111,6 +117,7 @@ class Autopilot:
         self._read: dict = {}  # area -> OCR items, for the frame being looked at
         self._read_frame = None
         self._opts: tuple[np.ndarray | None, list] = (None, [])
+        self._gave_up = -1e9  # when waiting for the mouse last ran out
         self.reacted = 0.0  # s the screen took to start changing, in the last wait
         self._end_wait = 0.6  # s without movement that means a pane is at its end
         self._mouse_lock = threading.RLock()  # watcher and capture-now never scroll at once
@@ -128,18 +135,26 @@ class Autopilot:
     def flush(self) -> str | None:
         """Retry answers waiting for Excel to let go. Returns the error, "" if all saved,
         None if nothing was waiting."""
-        waiting = [s for s in self._sheets.values() if s.pending]
-        if not waiting:
-            return None
-        for s in waiting:
-            s.flush()
-        return next((s.error for s in waiting if s.error), "")
+        with self._mouse_lock:  # never while a question is being written (capture-now)
+            waiting = [s for s in self._sheets.values() if s.pending]
+            if not waiting:
+                return None
+            for s in waiting:
+                s.flush()
+            return next((s.error for s in waiting if s.error), "")
 
     # ---- one question --------------------------------------------------------------
     def handle(self, grabber, mon: dict, frame: np.ndarray, det: Detection,
-               folder: Path) -> Outcome:
+               folder: Path, alive: Callable[[], bool] | None = None) -> Outcome:
+        """``alive``: keep going while this is true (default: while watching is on)."""
         with self._mouse_lock:
-            return self._handle(grabber, mon, frame, det, folder)
+            saved_alive = self.alive
+            if alive is not None:
+                self.alive = alive
+            try:
+                return self._handle(grabber, mon, frame, det, folder)
+            finally:
+                self.alive = saved_alive
 
     def _handle(self, grabber, mon, frame, det: Detection, folder: Path) -> Outcome:
         out = Outcome(det.question, det.status)
@@ -148,15 +163,24 @@ class Autopilot:
         out.mine = op.letter(mine)
         sheet = self.sheet(folder)
 
+        unanswered = det.status in NOT_ANSWERED
+        if unanswered:
+            out.mine = NONE
+        elif not out.mine:
+            out.mine = "?"  # couldn't see which one is picked: say so, don't leave it blank
         if det.status == "CORRECT":
             out.correct = out.mine  # nothing to click
-        elif det.status == "INCORRECT":
+        elif det.status == "INCORRECT" or unanswered:
             if sheet.has_correct(det.question):
                 out.correct = sheet.get(det.question).correct
                 out.note = "answer already in the sheet"
             else:
                 self._wrong(grabber, mon, frame, det, opts, mine, out)
-        result = {"CORRECT": "Correct", "INCORRECT": "Incorrect"}.get(det.status, "")
+                if not out.correct and not out.retry and not out.later:
+                    out.correct = "?"  # tried and couldn't: marked, so it's never silently blank
+        result = RESULT.get(det.status, "")
+        if det.total:
+            sheet.rows = max(sheet.rows, det.total)  # every question of this test has a row
         sheet.record(det.question, result=result, mine=out.mine, correct=out.correct)
         out.sheet_error = sheet.error
         self._read_frame, self._read = None, {}
@@ -166,7 +190,7 @@ class Autopilot:
 
     # ---- long questions: one tall screenshot ---------------------------------------------
     def full_page(self, grabber, mon: dict, frame: np.ndarray, det: Detection,
-                  alive: Callable[[], bool] | None = None) -> np.ndarray:
+                  alive: Callable[[], bool] | None = None) -> np.ndarray | None:
         """The screenshot with every scrolling pane at full length.
 
         One quick try first: each pane is turned down a little. If nothing moves,
@@ -174,6 +198,9 @@ class Autopilot:
         pane moves, it's scrolled to the end, picture by picture, stitched, and
         scrolled back to where it was. ``alive``: keep going while this is true
         (default: while watching is on).
+
+        None: not now (you're using the mouse, or the page is changing) - nothing
+        was scrolled; try again when the question is on screen and you're not.
         """
         with self._mouse_lock:
             saved_alive = self.alive
@@ -186,11 +213,13 @@ class Autopilot:
 
     def _full_page(self, grabber, mon, frame, det) -> np.ndarray:
         points = self._pane_points(frame, det)
-        if not points or not self.alive() or not self._wait_idle():
+        if not points:
             return frame
+        if not self.alive() or not self._wait_idle():
+            return None
         now = grabber.grab(mon)
         if frame_changed(frame, now):
-            return frame  # the page is already moving on: keep the screenshot as it is
+            return None  # the page is already moving on: keep the screenshot, finish it later
         for p in points:
             self.mouse.scroll(*self._screen(mon, p), -PAGE_STEP)
         moved = self._wait_change(grabber, mon, now, timeout=0.4, poll=SCROLL_POLL)
@@ -265,7 +294,8 @@ class Autopilot:
             if self.find_button(frame, HIDE_RE) is not None:
                 # you opened it yourself: read it as it is and leave it open
                 m, idx = op.split_shown([op.blueness(frame, o) for o in opts], mine)
-                out.mine = out.mine or op.letter(m)
+                if out.mine == "?":
+                    out.mine = op.letter(m) or "?"
                 out.correct = op.letter(idx) or "?"
                 out.note = "answer was already showing"
                 if idx is None:
@@ -274,10 +304,10 @@ class Autopilot:
                 out.note = "no Show Answer button found"
             return
         if not self._wait_idle():
-            out.note, out.retry = "you were using the mouse: Show Answer not clicked", True
+            out.note, out.later = "you were using the mouse: Show Answer not clicked yet", True
             return
         if not self._ready(grabber, mon, frame, det):
-            out.note, out.retry = "page changed before Show Answer", True
+            out.note, out.later = "page changed before Show Answer", True
             return
         after = self._reveal(grabber, mon, frame, show)
         if after is None:
@@ -409,9 +439,12 @@ class Autopilot:
         busy = getattr(self.mouse, "busy", None)
         if busy is None:
             return True
-        end = self.clock() + IDLE_WAIT
+        # just waited in vain: don't wait all over again (watching would stall)
+        recent = self.clock() - self._gave_up < 0.5
+        end = self.clock() + (0 if recent else IDLE_WAIT)
         while busy():
             if self.clock() >= end or not self.alive():
+                self._gave_up = self.clock()
                 return False
             self.sleep(0.1)
         return True

@@ -256,7 +256,7 @@ def test_no_show_answer_button(tmp_path):
     ap = pilot(review, tmp_path)
     ap._ocr = lambda frame, regions: []
     out = handle(ap, review, tmp_path)
-    assert out.correct == "" and "Show Answer" in out.note and review.clicks == []
+    assert out.correct == "?" and "Show Answer" in out.note and review.clicks == []
 
 
 def test_already_answered_is_not_clicked_again(tmp_path):
@@ -429,7 +429,7 @@ def test_moving_on_before_show_answer_clicks_nothing(tmp_path):
     review = Review([Page(q=16, mine=2, correct=4), Page(q=17, mine=0, correct=1)])
     review.on_grab = lambda n: setattr(review, "i", 1) if n == 2 else None
     out = handle(pilot(review, tmp_path), review, tmp_path)
-    assert out.retry and review.clicks == []
+    assert out.later and review.clicks == []
     assert not review.pages[1].revealed
     row = AnswerSheet(tmp_path).get(16)
     assert (row.mine, row.correct) == ("C", "")  # your answer is kept, the right one later
@@ -464,7 +464,7 @@ def test_no_click_while_you_hold_the_mouse(tmp_path):
     review = Review([Page()])
     review.held = True
     out = handle(pilot(review, tmp_path), review, tmp_path)
-    assert out.retry and review.clicks == [] and "mouse" in out.note
+    assert out.later and not out.retry and review.clicks == [] and "mouse" in out.note
 
 
 def test_watcher_does_it_when_you_come_back(tmp_path):
@@ -489,3 +489,96 @@ def test_watcher_does_it_when_you_come_back(tmp_path):
     assert AnswerSheet(tmp_path).get(16).correct == "E"
     assert len(review.clicks) == 2
     assert sorted(p.name for p in tmp_path.glob("*.png")) == ["Q16.png", "Q17.png"]
+
+
+# ---- every question, logged right -------------------------------------------------------------
+
+def _watch(review, tmp_path):
+    cfg = Config(save_folder=str(tmp_path), full_scan_interval_s=0.0, confirm_scans=2)
+    ap = Autopilot(cfg, review, review, sleep=review.sleep, clock=review.clock)
+    ap._ocr = review.ocr_items
+    w = Watcher(cfg, review, lambda: review, autopilot=ap)
+    w.grabber = review
+    w.activate(tmp_path)
+    return w
+
+
+def _red(tmp_path, q):
+    from openpyxl import load_workbook
+
+    ws = load_workbook(tmp_path / "Answers.xlsx").active
+    row = next(r for r in range(2, ws.max_row + 1) if ws.cell(r, 1).value == q)
+    return ws.cell(row, 2).fill.fill_type == "solid"
+
+
+def test_unanswered_question_is_captured_revealed_and_red(tmp_path):
+    review = Review([Page(status="NOT ANSWERED", mine=None, correct=2)])
+    out = handle(pilot(review, tmp_path), review, tmp_path)
+    assert (out.mine, out.correct, out.hidden) == ("-", "C", True)
+    row = AnswerSheet(tmp_path).get(16)
+    assert (row.result, row.mine, row.correct) == ("Not answered", "-", "C")
+    assert _red(tmp_path, 16)
+
+
+def test_unreadable_pick_is_a_question_mark_not_a_blank(tmp_path):
+    review = Review([Page(status="CORRECT", mine=None)])
+    handle(pilot(review, tmp_path), review, tmp_path)
+    row = AnswerSheet(tmp_path).get(16)
+    assert (row.result, row.mine, row.correct) == ("Correct", "?", "?")
+    assert not _red(tmp_path, 16)
+
+
+def test_every_question_right_wrong_or_skipped_is_saved_and_logged(tmp_path):
+    pages = [Page(q=1, total=4, status="CORRECT", mine=0), Page(q=2, total=4, mine=1, correct=3),
+             Page(q=3, total=4, status="NOT ANSWERED", mine=None, correct=0),
+             Page(q=4, total=4, status="CORRECT", mine=2)]
+    review = Review(pages)
+    w = _watch(review, tmp_path)
+    saved = []
+    for i in range(4):
+        review.i = i
+        for _ in range(4):
+            saved += [e.path.name for e in w.tick()]
+    assert saved == ["Q1.png", "Q2.png", "Q3.png", "Q4.png"]
+    sheet = AnswerSheet(tmp_path)
+    got = [(sheet.get(q).result, sheet.get(q).mine, sheet.get(q).correct) for q in range(1, 5)]
+    assert got == [("Correct", "A", "A"), ("Incorrect", "B", "D"),
+                   ("Not answered", "-", "A"), ("Correct", "C", "C")]
+    assert [_red(tmp_path, q) for q in range(1, 5)] == [False, True, True, False]
+    assert w.missing() == (4, [])
+
+
+def test_questions_not_captured_are_listed(tmp_path):
+    review = Review([Page(q=2, total=5, status="CORRECT", mine=0)])
+    (tmp_path / "Q4.png").write_bytes(b"from an earlier go")
+    w = _watch(review, tmp_path)
+    for _ in range(4):
+        w.tick()
+    assert w.missing() == (5, [1, 3, 5])
+
+
+def test_using_the_mouse_for_a_long_time_only_puts_the_answer_off(tmp_path):
+    review = Review([Page(q=16, mine=2, correct=4)])
+    w = _watch(review, tmp_path)
+    review.held = True  # e.g. scrolling or dragging the whole time
+    for _ in range(30):
+        w.tick()
+    assert review.clicks == [] and (tmp_path / "Q16.png").exists()
+    review.held = False  # you let go, still on Q16: no need to leave and come back
+    for _ in range(4):
+        w.tick()
+    assert AnswerSheet(tmp_path).get(16).correct == "E" and len(review.clicks) == 2
+
+
+def test_watching_isnt_held_up_while_you_use_the_mouse(tmp_path):
+    review = Review([Page(q=16, mine=2, correct=4), Page(q=17, status="CORRECT", mine=1)])
+    w = _watch(review, tmp_path)
+    review.held = True
+    t0 = review.t
+    for _ in range(3):
+        w.tick()
+    assert review.t - t0 <= 1.0  # waited under a second for the mouse, then moved on
+    review.i = 1  # you went to the next question meanwhile: it's saved as normal
+    for _ in range(3):
+        w.tick()
+    assert (tmp_path / "Q17.png").exists()

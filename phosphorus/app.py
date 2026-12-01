@@ -94,7 +94,8 @@ class App:
                                      on_question_saved=self.watcher.mark_saved,
                                      on_error=save_error,
                                      pager=lambda g, m, f, d: self.autopilot.full_page(
-                                         g, m, f, d, alive=lambda: True))
+                                         g, m, f, d, alive=lambda: True),
+                                     recorder=self._record_manual)
         self.hotkey = self._make_hotkeys()
         self.settings_win = None
         self.update_info: updater.UpdateInfo | None = None
@@ -188,6 +189,28 @@ class App:
         finally:
             host.destroy()
 
+    def notice(self, title: str, text: str) -> None:
+        """A message that doesn't hold anything up (unlike tell): hotkeys, toasts
+        and watching keep working while it's open. A newer one replaces it."""
+        from tkinter import ttk
+
+        self._close_notice()
+        win = self._notice = tk.Toplevel(self.root)
+        win.title(title)
+        win.resizable(False, False)
+        ttk.Label(win, text=text, justify="left", wraplength=440, padding=(18, 16, 18, 8)).pack()
+        ttk.Button(win, text="OK", command=win.destroy).pack(pady=(0, 14))
+        win.attributes("-topmost", True)  # in front once, then like any window
+        win.after(300, lambda: win.winfo_exists() and win.attributes("-topmost", False))
+
+    def _close_notice(self) -> None:
+        old, self._notice = getattr(self, "_notice", None), None
+        if old is not None:
+            try:
+                old.destroy()
+            except tk.TclError:
+                pass
+
     def tell(self, title: str, text: str) -> None:
         from tkinter import messagebox
 
@@ -196,6 +219,15 @@ class App:
             messagebox.showinfo(title, text, parent=host)
         finally:
             host.destroy()
+
+    def _record_manual(self, grabber, mon, frame, det, folder) -> None:
+        """Capture-now (manual thread): fill in Answers.xlsx like watching does."""
+        if not self.autopilot.enabled:
+            return
+        out = self.autopilot.handle(grabber, mon, frame, det, folder, alive=lambda: True)
+        if not (out.retry or out.later):
+            self.watcher.mark_handled(det.question)
+        self.q.put(("answer", out))
 
     # ---- actions (main thread) ---------------------------------------------
     def choose_folder(self) -> bool:
@@ -226,13 +258,35 @@ class App:
         if self.watcher.active:
             self.watcher.deactivate()
             self.toast.show("off")
+            self._report_missing()
         else:
             if not self.cfg.save_folder or not Path(self.cfg.save_folder).is_dir():
                 if not self.choose_folder():
                     return
+            self._close_notice()  # it mustn't sit over the page being watched
             self.watcher.activate(Path(self.cfg.save_folder))
             self.toast.show("on")
         self._refresh_tray()
+
+    def _report_missing(self) -> None:
+        """After watching: say which questions of the test weren't captured."""
+        try:
+            total, missing = self.watcher.missing()
+        except Exception:
+            log.exception("Could not work out the missed questions")
+            return
+        if not total:
+            return
+        if not missing:
+            log.info("Session: all %d questions captured", total)
+            return
+        log.info("Session: %d of %d captured; not captured: %s", total - len(missing), total,
+                 ", ".join(f"Q{q}" for q in missing))
+        shown = ", ".join(f"Q{q}" for q in missing[:30]) + (" ..." if len(missing) > 30 else "")
+        self.notice("Phosphorus - questions not captured",
+                  f"{total - len(missing)} of {total} questions captured.\n\n"
+                  f"Not captured yet: {shown}\n\n"
+                  f"Open those with watching on ({self.cfg.hotkey}) and they're added.")
 
     def capture(self, cursor=None) -> None:
         if not self.cfg.save_folder or not Path(self.cfg.save_folder).is_dir():

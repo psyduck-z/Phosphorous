@@ -119,6 +119,10 @@ class Autopilot:
         self._opts: tuple[np.ndarray | None, list] = (None, [])
         self._gave_up = -1e9  # when waiting for the mouse last ran out
         self.deferred = ""  # why full_page last said "not now": "mouse" or "page"
+        # the "second mouse" (messages to the window) unless the page turned out to need
+        # your pointer; and whether the page was seen to take it
+        self._pointer = {"wheel": False, "click": False}
+        self._posted = {"wheel": False, "click": False}
         self.reacted = 0.0  # s the screen took to start changing, in the last wait
         self._end_wait = 0.6  # s without movement that means a pane is at its end
         self._mouse_lock = threading.RLock()  # watcher and capture-now never scroll at once
@@ -231,9 +235,9 @@ class Autopilot:
                 self.alive = saved_alive
 
     def _full_page(self, grabber, mon, frame, det) -> np.ndarray:
-        points = self._pane_points(frame, det)
-        if not points:
-            return frame
+        bars = stitch.scrollbars(frame)
+        if not bars:
+            return frame  # no scroll bar: everything is on screen, nothing is scrolled
         if not self.alive() or not self._wait_idle():
             self.deferred = "mouse"
             return None
@@ -241,23 +245,9 @@ class Autopilot:
         if frame_changed(frame, now):
             self.deferred = "page"
             return None  # the page is already moving on: keep the screenshot, finish it later
-        for p in points:
-            self.mouse.scroll(*self._screen(mon, p), -PAGE_STEP)
-        moved = self._wait_change(grabber, mon, now, timeout=0.4, poll=SCROLL_POLL)
-        if moved is None:
-            return frame  # fits on the screen
-        # how long this page takes to answer the wheel: the end of a pane is known
-        # after a few times that with no movement
-        self._end_wait = min(0.6, max(0.35, 3 * self.reacted))
-        for p in points:  # back up; now one pane at a time
-            self.mouse.scroll(*self._screen(mon, p), PAGE_STEP)
-        top = self._wait_change(grabber, mon, moved, timeout=1.0, poll=SCROLL_POLL)
-        if top is None or frame_changed(frame, top, min_pixels=200):
-            log.info("Long question: page didn't come back as it was; keeping the plain screenshot")
-            return frame
         strips: list[stitch.Strip] = []
-        for p in points:
-            s = self._scroll_pane(grabber, mon, frame, p, [x.region for x in strips])
+        for bar in bars:
+            s = self._scroll_pane(grabber, mon, frame, bar, [x.region for x in strips])
             if s is not None:
                 strips.append(s)
         tall = stitch.compose(frame, strips)
@@ -266,47 +256,77 @@ class Autopilot:
                      frame.shape[0], tall.shape[0])
         return tall
 
-    def _pane_points(self, frame: np.ndarray, det: Detection) -> list[tuple[float, float]]:
-        """Where to turn the wheel: the question pane, and the answers pane."""
-        h, w = frame.shape[:2]
-        pts = []
-        if det.tag_box is not None:  # the question text starts under the result tag
-            x0, _, x1, y1 = det.tag_box
-            pts.append(((x0 + x1) / 2, y1 + 0.25 * (h - y1)))
-        opts = self._options(frame)
-        if opts:
-            r = opts[0].r
-            pts.append((opts[0].x + 4 * r, (opts[0].y + opts[-1].y) / 2))
-        return pts
-
-    def _scroll_pane(self, grabber, mon, frame, point, done: list) -> stitch.Strip | None:
+    def _scroll_pane(self, grabber, mon, frame, bar, done: list) -> stitch.Strip | None:
+        """Scroll the pane of this scroll bar to its end, picture by picture, and back."""
+        x0, y0, x1, y1 = bar
+        point = (max(0, x0 - max(24, 2 * (x1 - x0))), (y0 + y1) / 2)  # inside the pane, beside it
+        at = self._screen(mon, point)
+        real = self._pointer["wheel"]
         cur = grabber.grab(mon)
-        frames = [cur]
-        # pictures are kept until the end (the pane's edges are only known then)
-        limit = max(4, min(MAX_PAGE_STEPS, int(PAGE_MEMORY / max(1, cur.nbytes))))
+        up = 0
         notches = 0
+        frames = [cur]
         try:
+            if not stitch.thumb_at_top(frame, bar):  # you'd scrolled down: from the top, and
+                for _ in range(MAX_PAGE_STEPS):     # back to where you were afterwards
+                    if not self.alive():
+                        return None
+                    self.mouse.scroll(*at, PAGE_STEP, real=real)
+                    nxt = self._wait_change(grabber, mon, cur, timeout=self._end_wait,
+                                            poll=SCROLL_POLL)
+                    if nxt is None:
+                        break
+                    up += PAGE_STEP
+                    cur = nxt
+                frames = [cur]
+            # pictures are kept until the end (the pane's edges are only known then)
+            limit = max(4, min(MAX_PAGE_STEPS, int(PAGE_MEMORY / max(1, cur.nbytes))))
             for _ in range(limit):
                 if not self.alive():
                     break
-                self.mouse.scroll(*self._screen(mon, point), -PAGE_STEP)
-                notches += PAGE_STEP
-                nxt = self._wait_change(grabber, mon, frames[-1], timeout=self._end_wait,
-                                        poll=SCROLL_POLL)
+                if len(frames) == 1:  # the first turn: does the page take the "second mouse"?
+                    nxt, how = self._turn(grabber, mon, at, -PAGE_STEP, frames[-1])
+                    real = how == "pointer"
+                else:
+                    self.mouse.scroll(*at, -PAGE_STEP, real=real)
+                    nxt = self._wait_change(grabber, mon, frames[-1], timeout=self._end_wait,
+                                            poll=SCROLL_POLL)
                 if nxt is None:
-                    notches -= PAGE_STEP  # didn't move: nothing to undo
                     break  # the end of the pane
+                notches += PAGE_STEP
                 if len(frames) == 1:
+                    # how long this page takes to answer the wheel: the end of a pane is
+                    # known after a few times that with no movement
+                    self._end_wait = min(0.6, max(0.35, 3 * self.reacted))
                     first = stitch.moved_region(cur, nxt)
                     if first is None or any(_overlap(first, d) > 0.5 for d in done):
                         frames.append(nxt)
                         return None  # nothing of its own (or the same pane again)
                 frames.append(nxt)
         finally:
-            if notches:
-                self.mouse.scroll(*self._screen(mon, point), notches)  # back to where it was
+            back = notches - up  # to the top, then down to where you had it
+            if back:
+                self.mouse.scroll(*at, back, real=real)
                 self._wait_change(grabber, mon, frames[-1], timeout=1.0, poll=SCROLL_POLL)
-        return stitch.build(frames)
+        return stitch.build(frames, keep_left_of=x0)
+
+    def _turn(self, grabber, mon, at, notches, ref) -> tuple[np.ndarray | None, str]:
+        """A wheel turn where something should move: through the "second mouse" first;
+        if the page doesn't take that, once with your pointer (and from then on)."""
+        how = self.mouse.scroll(*at, notches, real=self._pointer["wheel"])
+        nxt = self._wait_change(grabber, mon, ref, timeout=max(self._end_wait, 0.5),
+                                poll=SCROLL_POLL)
+        if how == "posted":
+            if nxt is not None:
+                self._posted["wheel"] = True
+            elif not self._posted["wheel"] and self.alive():
+                how = self.mouse.scroll(*at, notches, real=True)
+                nxt = self._wait_change(grabber, mon, ref, timeout=max(self._end_wait, 0.5),
+                                        poll=SCROLL_POLL)
+                if nxt is not None:
+                    self._pointer["wheel"] = True
+                    log.info("This page only scrolls with the real pointer; using it")
+        return nxt, how
 
     # ---- steps --------------------------------------------------------------------------
     def _wrong(self, grabber, mon, frame, det: Detection, opts, mine, out: Outcome) -> None:
@@ -354,9 +374,14 @@ class Autopilot:
                 return None
             if attempt and not (self._wait_idle() and self._ready(grabber, mon, frame, None)):
                 return None
-            self._click(mon, btn)
-            after = self._wait_change(grabber, mon, frame, timeout=4.0)
+            # the "second mouse" first; the second go with your pointer, unless the page
+            # is known to take the first
+            real = self._pointer["click"] or (attempt == 1 and not self._posted["click"])
+            how = self._click(mon, btn, real)
+            unsure = how == "posted" and not self._posted["click"]
+            after = self._wait_change(grabber, mon, frame, timeout=2.5 if unsure else 4.0)
             if after is not None:
+                self._learn_click(how)
                 return after
         return None
 
@@ -393,19 +418,27 @@ class Autopilot:
     def _scroll_search(self, grabber, mon, frame, opts: list[op.Option],
                        mine: int | None) -> int | None:
         """The marked answer may be below the visible part of a long answer list."""
+        if not any(b[0] > opts[0].x for b in stitch.scrollbars(frame)):
+            return None  # no scroll bar beside the list: every option is on screen
         ys = [o.y for o in opts]  # option positions in the first frame's coordinates
         r = opts[0].r
         point = (opts[0].x + 4 * r, (opts[0].y + opts[-1].y) / 2)
+        at = self._screen(mon, point)
+        real = self._pointer["wheel"]
         cur, cur_opts, offset, notches, found = frame, opts, 0.0, 0, None
         try:
             for _ in range(MAX_SCROLLS):
                 if not self.alive():
                     break
-                self.mouse.scroll(*self._screen(mon, point), -2)
-                notches += 2
-                nxt = self._wait_change(grabber, mon, cur, timeout=1.5)
+                if notches == 0:
+                    nxt, how = self._turn(grabber, mon, at, -2, cur)
+                    real = how == "pointer"
+                else:
+                    self.mouse.scroll(*at, -2, real=real)
+                    nxt = self._wait_change(grabber, mon, cur, timeout=1.5)
                 if nxt is None:
                     break  # the list doesn't move: nothing more below
+                notches += 2
                 shift = op.estimate_shift(cur, nxt, cur_opts)
                 if not shift or shift <= 0:
                     break
@@ -428,7 +461,7 @@ class Autopilot:
                 cur, cur_opts = nxt, new_opts
         finally:
             if notches:
-                self.mouse.scroll(*self._screen(mon, point), notches)  # back to the top
+                self.mouse.scroll(*at, notches, real=real)  # back to the top
                 self._wait_change(grabber, mon, cur, timeout=1.0)
         return found
 
@@ -444,8 +477,13 @@ class Autopilot:
         btn = self.find_button(now, HIDE_RE)
         if btn is None:
             return "no Hide Answer button"
-        self._click(mon, btn)
-        self._wait_change(grabber, mon, now, timeout=3.0, settle=False)
+        how = self._click(mon, btn, self._pointer["click"])
+        moved = self._wait_change(grabber, mon, now, timeout=3.0, settle=False)
+        if moved is None and how == "posted" and not self._posted["click"]:
+            how = self._click(mon, btn, True)  # the page didn't take it: your pointer
+            moved = self._wait_change(grabber, mon, now, timeout=3.0, settle=False)
+        if moved is not None:
+            self._learn_click(how)
         return ""
 
     # ---- helpers ------------------------------------------------------------------------
@@ -537,10 +575,19 @@ class Autopilot:
     def _screen(mon: dict, p: tuple[float, float]) -> tuple[int, int]:
         return int(mon.get("left", 0) + p[0]), int(mon.get("top", 0) + p[1])
 
-    def _click(self, mon, p) -> None:
+    def _click(self, mon, p, real: bool = False) -> str:
         x, y = self._screen(mon, p)
-        log.info("Click at %s,%s", x, y)
-        self.mouse.click(x, y)
+        how = self.mouse.click(x, y, real=real)
+        log.info("Click at %s,%s (%s)", x, y, "your pointer" if how == "pointer" else "no pointer")
+        return how
+
+    def _learn_click(self, how: str) -> None:
+        """A click that worked: remember how (pointer-free, or it needs your pointer)."""
+        if how == "posted":
+            self._posted["click"] = True
+        elif not self._posted["click"] and not self._pointer["click"]:
+            self._pointer["click"] = True
+            log.info("This page only takes clicks from the real pointer; using it")
 
     def _wait_change(self, grabber, mon, ref: np.ndarray, timeout: float,
                      settle: bool = True, poll: float = 0.1) -> np.ndarray | None:

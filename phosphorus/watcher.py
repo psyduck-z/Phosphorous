@@ -397,6 +397,15 @@ class Watcher(threading.Thread):
             session.saved.add(det.question)
             log.info("Q%s already exists, skipped", det.question)
             return None
+        later = False
+        if mon is not None:  # a long question: one tall picture, written once (a file written
+            whole = self._whole_question(mon, frame, det)  # twice keeps Explorer's thumbnail
+            if whole is None:  # maker busy with it, and in your way when you delete it)
+                later = True  # not now (mouse in use, page moving): the screen now, whole later
+                if getattr(self.autopilot, "deferred", "") == "page":
+                    session.unsettled[det.question] = 1
+            else:
+                frame = whole
         try:
             save_png(frame, path)
         except OSError as e:  # folder gone, drive unplugged, disk full, no permission...
@@ -412,7 +421,6 @@ class Watcher(threading.Thread):
             self.on_saved(ev)
         except Exception:
             log.exception("on_saved callback failed")
-        if mon is not None:  # saved (and shown) first; a long question then becomes one tall picture
+        if later:
             session.tall.add(det.question)
-            self._finish_tall(mon, frame, det, session)
         return ev

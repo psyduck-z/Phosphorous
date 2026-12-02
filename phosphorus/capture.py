@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
 
 import numpy as np
@@ -53,8 +54,16 @@ def build_path(folder: Path, template: str, if_exists: str, **fields) -> Path | 
     return folder / f"{name} ({n}).png"
 
 
-def save_png(img: np.ndarray, path: Path) -> None:
+def save_png(img: np.ndarray, path: Path, tries: int = 10) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".png.part")
     Image.fromarray(img).save(tmp, "PNG", compress_level=3)
-    tmp.replace(path)
+    for i in range(tries):
+        try:
+            tmp.replace(path)
+            return
+        except PermissionError:  # Explorer's thumbnail maker (COM Surrogate) is reading the
+            if i == tries - 1:   # old one: it lets go in a moment
+                tmp.unlink(missing_ok=True)
+                raise
+            time.sleep(0.2)

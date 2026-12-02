@@ -85,6 +85,11 @@ class Page:
             radio(td, 22, cy, dot=dot)
             td.text((56, cy - 6), f"Option {i + 1}: {(i * 37 + 11) % 97} widgets", fill=(0, 0, 0))
         img.paste(tall.crop((0, self.scroll, 460, self.scroll + pane_h)), (520, PANE_TOP))
+        if self.max_scroll:  # the list is longer than its pane: the browser shows a scroll bar
+            full = self.n * GAP + 20
+            top = PANE_TOP + round(self.scroll * pane_h / full)
+            d.rounded_rectangle([986, top, 993, top + round(pane_h * pane_h / full)], radius=3,
+                                fill=(133, 133, 133))
         d.rectangle(BUTTON, fill=(250, 250, 250), outline=(210, 210, 210))
         d.text((BUTTON[0] + 12, BUTTON[1] + 16), self.button() or "", fill=(0, 0, 0))
         return np.asarray(img)
@@ -108,13 +113,19 @@ class Review:
         self.on_grab = None   # (n) -> None: you doing something between screenshots
         self.on_click = None  # (n) -> None
         self.held = False     # you're holding a mouse button
+        self.takes_posted = True  # the window acts on clicks/wheel sent to it (no pointer)
+        self.pointer_used = 0     # times the real pointer was moved
 
     @property
     def page(self) -> Page:
         return self.pages[self.i]
 
     # mouse
-    def click(self, x, y):
+    def click(self, x, y, real=False):
+        if real:
+            self.pointer_used += 1
+        elif not self.takes_posted:
+            return "posted"  # sent, but the page ignores it
         self.clicks.append((x, y))
         x0, y0, x1, y1 = BUTTON
         if x0 <= x <= x1 and y0 <= y <= y1:
@@ -125,15 +136,21 @@ class Review:
                 p.revealed = False
         if self.on_click:
             self.on_click(len(self.clicks))
+        return "pointer" if real else "posted"
 
     def busy(self):
         return self.held
 
-    def scroll(self, x, y, notches):
+    def scroll(self, x, y, notches, real=False):
+        if real:
+            self.pointer_used += 1
+        elif not self.takes_posted:
+            return "posted"
         self.scrolls.append(notches)
         p = self.page
-        if 520 <= x <= 980 and PANE_TOP <= y <= PANE_TOP + p.view * GAP:
+        if 520 <= x <= 995 and PANE_TOP <= y <= PANE_TOP + p.view * GAP:
             p.scroll = min(p.max_scroll, max(0, p.scroll - notches * 25))
+        return "pointer" if real else "posted"
 
     # screen
     def monitors(self):
@@ -653,3 +670,44 @@ def test_long_question_on_a_page_that_never_holds_still_is_kept_plain(tmp_path):
         w.tick()
     assert (tmp_path / "Q16.png").exists() and 16 not in w._session.tall
     assert len(calls) == 10  # tried a few times, then left alone
+
+
+def test_show_and_hide_answer_without_moving_your_pointer(tmp_path):
+    review = Review([Page(q=16, mine=2, correct=4)])
+    out = handle(pilot(review, tmp_path), review, tmp_path)
+    assert (out.correct, out.hidden) == ("E", True) and review.pointer_used == 0
+
+
+def test_a_page_that_ignores_the_second_mouse_gets_your_pointer_and_its_remembered(tmp_path):
+    review = Review([Page(q=16, mine=2, correct=4), Page(q=17, mine=0, correct=3)])
+    review.takes_posted = False
+    ap = pilot(review, tmp_path)
+    out = handle(ap, review, tmp_path)
+    assert (out.correct, out.hidden) == ("E", True)
+    first = review.pointer_used
+    review.i = 1
+    t0 = review.t
+    out = handle(ap, review, tmp_path)
+    assert (out.correct, out.hidden) == ("D", True)
+    assert review.pointer_used == first + 2  # straight to the pointer: Show + Hide
+    assert review.t - t0 < 3  # no waiting on a click the page ignores
+
+
+def test_long_answer_list_isnt_scrolled_when_it_all_fits(tmp_path):
+    review = Review([Page(n=5, view=5, mine=2, correct=4, mark=(250, 250, 250))])  # unreadable
+    handle(pilot(review, tmp_path), review, tmp_path)
+    assert review.scrolls == []  # no scroll bar beside the answers: nothing to look for
+
+
+def test_long_question_is_written_once(tmp_path, monkeypatch):
+    import phosphorus.watcher as wmod
+
+    writes = []
+    real = wmod.save_png
+    monkeypatch.setattr(wmod, "save_png", lambda img, path: writes.append(path) or real(img, path))
+    review = Review([Page(q=16, n=9, view=4, status="CORRECT", mine=1)])
+    w = _watch(review, tmp_path)
+    w.cfg.scroll_capture = True
+    for _ in range(4):
+        w.tick()
+    assert [p.name for p in writes] == ["Q16.png"]  # the tall picture, once (no plain one first)

@@ -52,6 +52,8 @@ class LongPage:
         self.off = {"left": 0, "right": 0}
         self.watermark = watermark
         self.scrolls = []
+        self.takes_posted = True
+        self.pointer_used = 0
 
     def max_off(self, pane):
         tall = self.left if pane == "left" else self.right
@@ -64,13 +66,18 @@ class LongPage:
         return None
 
     # mouse
-    def scroll(self, x, y, notches):
+    def scroll(self, x, y, notches, real=False):
+        if real:
+            self.pointer_used += 1
+        elif not self.takes_posted:
+            return "posted"  # sent to the window, which ignores it
         self.scrolls.append(notches)
         p = self.pane_at(x, y)
         if p:
             self.off[p] = int(min(self.max_off(p), max(0, self.off[p] - notches * NOTCH)))
+        return "pointer" if real else "posted"
 
-    def click(self, x, y):
+    def click(self, x, y, real=False):
         raise AssertionError("long-question capture never clicks")
 
     def render(self) -> np.ndarray:
@@ -82,6 +89,11 @@ class LongPage:
             tall = self.left if name == "left" else self.right
             o = self.off[name]
             img[y0:y1, x0:x1] = tall[o:o + (y1 - y0)]
+            if tall.shape[0] > y1 - y0:  # longer than its pane: a scroll bar beside it
+                ph = y1 - y0
+                top = y0 + round(o * ph / tall.shape[0])
+                img[top:top + round(ph * ph / tall.shape[0]), x1 + 3:x1 + 11] = 133
+                img[y0 - 8:y0 - 3, x1 + 5:x1 + 9] = 90  # the little up arrow above its track
         img[60:74, 60:200] = (200, 30, 30)  # the result tag
         if self.watermark:  # fixed, faint, over everything
             pil = Image.fromarray(img)
@@ -114,7 +126,7 @@ def test_short_question_is_left_alone():
     page = LongPage(left_h=LEFT[3] - LEFT[1])
     frame, out = capture(page)
     assert out is frame
-    assert page.scrolls == [-stitch_step()]  # one quick look, nothing to undo
+    assert page.scrolls == []  # no scroll bar: not scrolled at all
 
 
 def test_long_question_is_stitched_exactly():
@@ -198,3 +210,51 @@ def test_watcher_saves_the_tall_picture(tmp_path, on):
         w.tick()
     saved = Image.open(tmp_path / "Q16.png")
     assert saved.size == (W, H + 1200 - (LEFT[3] - LEFT[1]) if on else H)
+
+
+# ---- scroll only when there's a scroll bar; without moving your pointer ----------------------
+
+def test_scroll_bar_is_found_only_on_a_long_pane():
+    assert stitch.scrollbars(LongPage(left_h=LEFT[3] - LEFT[1]).render()) == []
+    long = LongPage(left_h=1500).render()
+    bars = stitch.scrollbars(long)
+    assert len(bars) == 1 and LEFT[2] < bars[0][0] < LEFT[2] + 12
+    assert stitch.thumb_at_top(long, bars[0])
+
+
+def test_a_bar_chart_is_not_a_scroll_bar():
+    img = Image.new("RGB", (1000, 650), (255, 255, 255))
+    d = ImageDraw.Draw(img)
+    for i, hgt in enumerate((150, 250, 50, 200, 300, 150, 100, 200, 50)):  # side by side
+        x = 100 + i * 14 + (i // 3) * 40
+        d.rectangle([x, 500 - hgt, x + 12, 500], fill=((40, 150, 210), (235, 120, 50),
+                                                      (80, 170, 50))[i % 3], outline=(0, 0, 0))
+    d.line([(80, 500), (500, 500)], fill=(0, 0, 0), width=2)
+    for y in range(200, 500, 60):
+        d.line([(80, y), (500, y)], fill=(90, 90, 90))
+    assert stitch.scrollbars(np.asarray(img)) == []
+
+
+def test_pane_scrolled_down_by_you_is_captured_from_the_top_and_left_where_it_was():
+    page = LongPage(left_h=1500)
+    page.off["left"] = 400  # you'd read halfway down
+    frame, out = capture(page)
+    x0, y0, x1, _ = LEFT
+    assert out.shape[0] == H + 1500 - (LEFT[3] - LEFT[1])
+    assert np.array_equal(out[y0:y0 + 1500, x0:x1], page.left)  # from the very top
+    assert abs(page.off["left"] - 400) <= NOTCH * stitch_step()  # back where you had it
+
+
+def test_scrolling_never_moves_your_pointer_when_the_page_takes_the_second_mouse():
+    page = LongPage(left_h=1500)
+    frame, out = capture(page)
+    assert out.shape[0] > H and page.pointer_used == 0
+
+
+def test_a_page_that_ignores_the_second_mouse_is_scrolled_with_the_pointer():
+    page = LongPage(left_h=1500)
+    page.takes_posted = False
+    frame, out = capture(page)
+    x0, y0, x1, _ = LEFT
+    assert np.array_equal(out[y0:y0 + 1500, x0:x1], page.left)
+    assert page.pointer_used > 0 and page.off["left"] == 0

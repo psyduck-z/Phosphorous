@@ -119,7 +119,9 @@ Capture-now (Ctrl+Shift ×3) fills in Answers.xlsx too.
 
 It only ever clicks the *Show Answer* / *Hide Answer* button, found by reading
 its text on screen, never anything else, and it never moves to another
-question. The mouse pointer is put back where it was. A correct question isn't
+question. Clicks are sent straight to the page's window, so your pointer
+doesn't move; only if the page ignores that does it use the real pointer (and
+put it back). A correct question isn't
 clicked at all, and a question whose answer is already in the sheet isn't
 clicked again. If it can't tell which option was marked, it writes **`?`**
 instead of guessing, and keeps that screen in `%APPDATA%\Phosphorus\unread\`
@@ -128,14 +130,19 @@ so it can be improved. Turn it off in Settings → *On the review page*.
 ### Long questions
 
 If a question doesn't fit on the screen, the saved picture still has all of
-it. Right after saving, Phosphorus turns the mouse wheel once over the question
-and the answers. If nothing moves, that's it (a fraction of a second). If a pane
-scrolls, it goes down it a step at a time, works out exactly how far the text
-moved each time, and stitches the steps into **one tall picture**: the header
-on top, the whole question and answer list, the bottom bar under them. Then it
-scrolls the page back to where it was. The screenshot is saved first, so the
-blip comes straight away; the tall version replaces it a moment later. Turn it
-off in Settings → *Capture long questions whole*.
+it. Phosphorus only scrolls a pane that shows a **scroll bar** (a question that
+fits has none, so it's never scrolled and costs no time). It goes down that pane
+a step at a time, works out exactly how far the text moved each time, and
+stitches the steps into **one tall picture**: the header on top, the whole
+question and answer list, the bottom bar under them. Then it scrolls the pane
+back to where it was. The wheel turns are sent straight to the page's window,
+like a second mouse: your pointer stays where it is and you keep control (the
+real pointer is only used if the page ignores that). Each picture is written
+once. Turn it off in Settings → *Capture long questions whole*.
+
+If Windows says a screenshot is "open in COM Surrogate" when you delete it,
+that's Explorer making its thumbnail (or the preview pane showing it): wait a
+few seconds, or close that Explorer window, and delete again.
 
 **Tray:** left-click opens Settings. Right-click for watching, capture now,
 open save folder, Settings, *Update to …* (when an update is available) and

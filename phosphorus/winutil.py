@@ -347,10 +347,16 @@ def retire_old_name() -> None:
 class Mouse:
     """Clicks and wheel turns at screen coordinates (physical pixels).
 
-    The pointer is put back where it was afterwards, so you barely notice.
+    By default they're sent straight to the window under that spot, as if a
+    second mouse were there: your pointer doesn't move at all. (Whether the page
+    took it is checked by the caller, from the screen.) ``real=True`` uses the
+    actual pointer instead, and puts it back where it was afterwards. Each call
+    says which it did: "posted" or "pointer".
     """
 
     LEFTDOWN, LEFTUP, WHEEL = 0x0002, 0x0004, 0x0800
+    WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL = 0x200, 0x201, 0x202, 0x20A
+    MK_LBUTTON = 0x0001
 
     def __init__(self) -> None:
         if IS_WIN:
@@ -360,8 +366,24 @@ class Mouse:
                                       wintypes.DWORD, ctypes.c_size_t]
             u.GetAsyncKeyState.argtypes = [ctypes.c_int]
             u.GetAsyncKeyState.restype = ctypes.c_short
+            u.WindowFromPoint.argtypes = [wintypes.POINT]
+            u.WindowFromPoint.restype = wintypes.HWND
+            u.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
+                                       wintypes.LPARAM]
+            u.PostMessageW.restype = wintypes.BOOL
+            u.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+            u.GetWindowThreadProcessId.argtypes = [wintypes.HWND,
+                                                   ctypes.POINTER(wintypes.DWORD)]
+            u.GetWindowThreadProcessId.restype = wintypes.DWORD
+            try:
+                u.PhysicalToLogicalPointForPerMonitorDPI.argtypes = [
+                    wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+                self._to_logical = u.PhysicalToLogicalPointForPerMonitorDPI
+            except AttributeError:  # before Windows 8.1: no scaling to undo
+                self._to_logical = None
             self._u = u
 
+    # ---- the real pointer ----------------------------------------------------------------
     def _at(self, x: int, y: int, *events: tuple[int, int]) -> None:
         if not IS_WIN:
             return
@@ -375,6 +397,55 @@ class Mouse:
         if back is not None:
             self._u.SetCursorPos(*back)
 
+    # ---- the "second mouse": messages to the window ---------------------------------------
+    def _window(self, x: int, y: int):
+        """The window under (x, y) - not one of ours (the popup) - or None."""
+        hwnd = self._u.WindowFromPoint(wintypes.POINT(int(x), int(y)))
+        if not hwnd:
+            return None
+        pid = wintypes.DWORD()
+        self._u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return None if pid.value == os.getpid() else hwnd
+
+    def _logical(self, hwnd, x: int, y: int) -> tuple[int, int]:
+        """Our (physical) pixels as that window counts them (it may be scaled by Windows)."""
+        pt = wintypes.POINT(int(x), int(y))
+        if self._to_logical is not None:
+            self._to_logical(hwnd, ctypes.byref(pt))
+        return pt.x, pt.y
+
+    @staticmethod
+    def _lparam(x: int, y: int) -> int:
+        return ((y & 0xFFFF) << 16) | (x & 0xFFFF)
+
+    def _post_wheel(self, x: int, y: int, notches: int) -> bool:
+        hwnd = self._window(x, y)
+        if hwnd is None:
+            return False
+        lp = self._lparam(*self._logical(hwnd, x, y))  # wheel messages carry screen coordinates
+        delta = 120 if notches > 0 else -120
+        for _ in range(abs(notches)):
+            if not self._u.PostMessageW(hwnd, self.WM_MOUSEWHEEL, (delta & 0xFFFF) << 16, lp):
+                return False  # e.g. a window running as administrator: not allowed
+            time.sleep(0.01)
+        return True
+
+    def _post_click(self, x: int, y: int) -> bool:
+        hwnd = self._window(x, y)
+        if hwnd is None:
+            return False
+        sx, sy = self._logical(hwnd, x, y)
+        origin = wintypes.POINT(0, 0)
+        self._u.ClientToScreen(hwnd, ctypes.byref(origin))  # where its inside starts
+        ox, oy = self._logical(hwnd, origin.x, origin.y)
+        lp = self._lparam(sx - ox, sy - oy)  # click messages carry window coordinates
+        post = self._u.PostMessageW
+        ok = post(hwnd, self.WM_MOUSEMOVE, 0, lp)
+        ok = ok and post(hwnd, self.WM_LBUTTONDOWN, self.MK_LBUTTON, lp)
+        time.sleep(0.03)
+        return bool(ok and post(hwnd, self.WM_LBUTTONUP, 0, lp))
+
+    # ---- what the autopilot uses -----------------------------------------------------------
     def busy(self) -> bool:
         """You're using the mouse: a button is held, or the pointer is moving.
 
@@ -391,9 +462,23 @@ class Mouse:
         except Exception:
             return False
 
-    def click(self, x: int, y: int) -> None:
+    def click(self, x: int, y: int, real: bool = False) -> str:
+        if IS_WIN and not real:
+            try:
+                if self._post_click(x, y):
+                    return "posted"
+            except Exception:
+                log.exception("Couldn't send the click to the window")
         self._at(x, y, (self.LEFTDOWN, 0), (self.LEFTUP, 0))
+        return "pointer"
 
-    def scroll(self, x: int, y: int, notches: int) -> None:
+    def scroll(self, x: int, y: int, notches: int, real: bool = False) -> str:
         """Negative = down (towards the end of the page)."""
+        if IS_WIN and not real:
+            try:
+                if self._post_wheel(x, y, notches):
+                    return "posted"
+            except Exception:
+                log.exception("Couldn't send the wheel turn to the window")
         self._at(x, y, *[(self.WHEEL, 120 if notches > 0 else -120)] * abs(notches))
+        return "pointer"

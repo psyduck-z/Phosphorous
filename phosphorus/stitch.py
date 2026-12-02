@@ -101,7 +101,7 @@ def scrollbars(img: np.ndarray) -> list[Box]:
     cv2 = _cv2()
     s = max(0.5, h / 1080)
     min_len = int(40 * s)  # shorter than that: text strokes (a real thumb is a good part of its pane)
-    wmin, wmax = max(4, round(3 * s)), int(30 * s)  # 4+: a (blurred) line has no inside of its own
+    wmin, wmax = 2, int(30 * s)  # Windows 11's idle thumb is a 2-3 px line in its track
     d = cv2.absdiff(np.ascontiguousarray(img[:, 1:]), np.ascontiguousarray(img[:, :-1]))
     d = np.maximum(np.maximum(d[..., 0], d[..., 1]), d[..., 2])
     edge = (d > 18).view(np.uint8)  # colour jump between x and x+1
@@ -132,14 +132,23 @@ def scrollbars(img: np.ndarray) -> list[Box]:
                 # run on along a pane's border line)
             if y1 - y0 > 0.7 * h:
                 continue  # as tall as the screen: a window or page edge, not a thumb in a pane
-            inner = img[y0 + 2:y1 - 2, xa + 2:xb].reshape(-1, 3)  # not the (smoothed) edges
+            thin = xb - xa < max(4, round(3 * s))
+            if thin:  # a thin thumb: the same track colour on both sides of it
+                left = img[y0 + 2:y1 - 2, xa].astype(np.int16)
+                right = img[y0 + 2:y1 - 2, xb + 1].astype(np.int16) if xb + 1 < w else left
+                if np.abs(np.median(left, axis=0) - np.median(right, axis=0)).max() > 12:
+                    continue
+                inner = img[y0 + 2:y1 - 2, xa + 1:xb + 1].reshape(-1, 3)
+            else:  # not the (smoothed) edges
+                inner = img[y0 + 2:y1 - 2, xa + 2:xb].reshape(-1, 3)
             if inner.size == 0:
                 continue
             colour = np.median(inner, axis=0)
             if np.mean(np.abs(inner.astype(np.int16) - colour).max(axis=1) <= 12) < 0.85:
                 continue  # things drawn inside (a faint watermark over it is fine): not a bar
             r = (xb - xa) // 2 + 3  # past its rounded (shaded) ends
-            ends = [img[y, xa + 2:xb].reshape(-1, 3) for y in (y0 - r, y1 + r - 1) if 0 <= y < h]
+            c0, c1 = (xa + 1, xb + 1) if thin else (xa + 2, xb)
+            ends = [img[y, c0:c1].reshape(-1, 3) for y in (y0 - r, y1 + r - 1) if 0 <= y < h]
             if any(e.std(axis=0).max() <= 8 and np.abs(e.mean(axis=0) - colour).max() < 18
                    for e in ends):
                 continue  # runs on into the same plain colour: part of something bigger
@@ -153,10 +162,14 @@ def scrollbars(img: np.ndarray) -> list[Box]:
                         and (o[2] <= b[0] or b[2] <= o[0])  # another bar beside it
                         and o[2] - o[0] >= max(6, 5 * s)  # (not a sliver of background)
                         for o in found)]
+    # one thumb per track: pieces stacked in one column are a broken line (a divider)
+    alone = [b for b in alone
+             if not any(o is not b and o[0] < b[2] and b[0] < o[2] for o in found)]
     out = []
     for b in alone:
         lane = _lane(img, b)
-        if lane < 0.4 * h or b[3] - b[1] < lane / 8:
+        thin = b[2] - b[0] < max(4, round(3 * s))
+        if lane < (0.5 if thin else 0.4) * h or b[3] - b[1] < lane / 8:
             continue  # no clear track above/below it (a stroke, a chart's bar), or tiny
         out.append(b)  # for its track (a question 8 panes long: no such thing)
     return out

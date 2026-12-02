@@ -194,6 +194,17 @@ try {
 import sys
 import numpy as np
 from PIL import Image
+from phosphorus import stitch
+img = np.asarray(Image.open(sys.argv[1]).convert('RGB'))
+print('screen', img.shape, 'scroll bars seen:', stitch.scrollbars(img[:min(img.shape[0], 1080)]))
+for y in (100, 140, 200, 300, 400, 500, 580):
+    if y < img.shape[0]:
+        print('row', y, 'x930-1000:', [tuple(int(v) for v in img[y, x]) for x in range(930, min(1000, img.shape[1]), 3)])
+"@ (Join-Path $out "Q7.png")
+  python -c @"
+import sys
+import numpy as np
+from PIL import Image
 shot = np.asarray(Image.open(sys.argv[1]).convert('RGB')).astype(int)
 pane = np.asarray(Image.open(sys.argv[2]).convert('RGB')).astype(int)
 screen_h, visible = int(sys.argv[3]), int(sys.argv[4])

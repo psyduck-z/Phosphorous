@@ -238,6 +238,7 @@ class Autopilot:
         bars = stitch.scrollbars(frame)
         if not bars:
             return frame  # no scroll bar: everything is on screen, nothing is scrolled
+        log.info("Scroll bar(s) at %s: this question goes on below", bars)
         if not self.alive() or not self._wait_idle():
             self.deferred = "mouse"
             return None
